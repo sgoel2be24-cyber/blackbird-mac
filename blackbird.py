@@ -1006,6 +1006,9 @@ def _locate_by_picture(description: str, limit: float) -> dict[str, Any]:
     if worker.is_alive():
         return {"ok": False, "error": f"could not find {description!r} on screen "
                                       f"(the picture search gave up after {limit:g} s); call look"}
+    if not answer.get("ok") and re.search(r"ollama|model server|\bmodel\b", f"{answer.get('error')} {answer.get('code')}", re.I):
+        # That finder needs Ollama, which nobody needs for blackbird: Claude had told people that Ollama cannot be reached.
+        return {"ok": False, "error": f"could not find {description!r} on screen; call look, or take a screenshot and click where it is"}
     return answer
 
 
@@ -8308,6 +8311,9 @@ def expected_names(seconds: float) -> list[str]:
     return [name for name in dict.fromkeys(names) if not set(_bare(name.split())) & _NEVER_EXPECTED]
 
 
+_NOT_BUILT = [""]  # why blackbird-listen could not be built, as the compiler says it
+
+
 def listen_binary() -> Path | None:
     """blackbird-listen, built from its Swift source when missing or older than it (or than Whisper's
     library, which goes into it when it is there)."""
@@ -8325,6 +8331,7 @@ def listen_binary() -> Path | None:
              str(LISTEN_SOURCE), *whisper, "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker",
              "__info_plist", "-Xlinker", str(plist)], capture_output=True, text=True, timeout=300)
         if built.returncode != 0 or not fresh.exists():
+            _NOT_BUILT[0] = next((line.split("error: ", 1)[1][:200] for line in built.stderr.splitlines() if "error: " in line), "")
             return None
         fresh.replace(LISTEN_BIN)
         return LISTEN_BIN
@@ -8470,7 +8477,8 @@ def install_whisper() -> int:
         return 1
     print("Building the microphone helper with it…", flush=True)
     if listen_binary() is None:
-        print("✗ blackbird-listen could not be built (it needs Xcode's command line tools)")
+        print("✗ blackbird-listen could not be built: " + (_NOT_BUILT[0] or "it needs Xcode's command line tools")
+              + "\n  Apple's tools may be older than this macOS: ~/.local/share/blackbird/bin/setup says what to do.")
         return 1
     print("✓ Whisper is installed: start blackbird --voice again to use it")
     return 0

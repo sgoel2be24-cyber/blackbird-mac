@@ -162,6 +162,11 @@ ldapi.locate = lambda d: (time.sleep(3), {"ok": True})[1]
 t0 = time.monotonic()
 r = sd._locate_by_picture("comments", 0.5)
 check("gives up after its limit", not r["ok"] and time.monotonic() - t0 < 1.0 and "gave up" in r["error"], r)
+for error, code in (("Cannot connect to Ollama at http://127.0.0.1:11434.", "model_error"), ("The model x is not installed in Ollama.", "missing"), ("No model server was found.", "")):
+    ldapi.locate = lambda d: {"ok": False, "error": error, "code": code, "fix": "Start it.", "found": False}
+    r = sd._locate_by_picture("Send", 0.5)
+    check("without Ollama it only says that it is not there", not r["ok"] and "could not find 'Send'" in r["error"] and "screenshot" in r["error"] and "llama" not in str(r) and "Start" not in str(r), r)
+ldapi.locate = lambda d: {"ok": True, "x": 5, "y": 6, "note": "Send"}; check("what it finds is used as before", sd._locate_by_picture("Send", 0.5)["x"] == 5)
 ldapi.locate = real
 
 print("watches")

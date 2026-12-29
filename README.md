@@ -72,7 +72,7 @@ The Swift helpers are built automatically on first use (`swiftc`, from Xcode's c
 
 ## Setup
 
-It needs macOS 26 or newer. It was made on an Apple chip; nobody has tried an Intel Mac. It takes about 2.5 GB.
+It needs macOS 26 or newer. It was made on an Apple chip; nobody has tried an Intel Mac. It takes about 3 GB, and Apple's command line tools another 1.3 GB.
 
 1. Paste this into Terminal, all of it at once. It gets Apple's command line tools (press Install in the window that comes up)
    and this repository, and then runs `bin/setup`, which installs the rest (uv, Claude Code, localdive, Whisper,
@@ -89,8 +89,10 @@ else
 fi
 ```
 
-2. On the Settings page of Blackbird, which opens by itself, allow Accessibility, Screen Recording and Microphone.
+2. On the Settings page of Blackbird, which opens by itself, allow Accessibility (since macOS 27.3: System & App Protection Override), Screen Recording and Microphone.
 3. System Settings › Keyboard › “Press 🌐 key to” › Do Nothing. Then tap fn twice and talk.
+
+Did this Mac have an older macOS before? Then its command line tools may be too old; setup says so, with the line that gets new ones.
 
 If something went wrong, paste it again or run `~/.local/share/blackbird/bin/setup`: what is there stays.
 `bin/setup --check` only says what is missing.

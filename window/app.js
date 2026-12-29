@@ -244,7 +244,7 @@ function allow(what) {
   askingAgain = setTimeout(() => app("allow", { what }), 2500);  // blackbird is not running
 }
 
-const NEEDED = [["accessibility", "Accessibility", "To click, type and read what is in a window."],
+const NEEDED = [["accessibility", "Accessibility", "To click, type and read what is in a window. Since macOS 27.3 it is called System & App Protection Override."],
   ["screen", "Screen & System Audio Recording", "To see pictures and changes on the screen."],
   ["microphone", "Microphone", "To hear you. What you say is turned into text on this Mac."]];
 function drawPermissions() {

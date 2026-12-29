@@ -29,10 +29,33 @@ system=$(sw_vers -productVersion)
 (( ${system%%.*} >= 26 )) || stop "blackbird needs macOS 26 or newer; this Mac has $system. It is free: System Settings › General › Software Update."
 good "macOS $system"
 [[ $(uname -m) == arm64 ]] && good "Apple chip" || print "  ! an Intel Mac: never tried there"
+admin=1; [[ " $(id -Gn) " == *" admin "* ]] || { admin=0; print "  ! this account is not an administrator: macOS may ask for the name and password of one, for Apple's tools and for the permissions" }
 [[ "${0:A:h:h}" == "${HERE:A}" ]] || stop "this folder has to be at $HERE (it is at ${0:A:h:h})."
 if ! xcode-select -p >/dev/null 2>&1; then
   (( CHECK )) || xcode-select --install >/dev/null 2>&1
   stop "Apple's command line tools are missing. Press Install in the window that comes up (or run: xcode-select --install), wait until it is done, then run this again."
+fi
+# New enough? The microphone helper needs what came with macOS 26, and an update of macOS leaves the old tools where they are.
+new_tools() {
+  local folder=$(mktemp -d) answer
+  print 'import Speech\n@available(macOS 26, *) func test(_ a: SpeechAnalyzer) {}' > $folder/test.swift
+  swiftc -typecheck $folder/test.swift >/dev/null 2>&1; answer=$?
+  rm -rf $folder; return $answer
+}
+if ! new_tools; then
+  if [[ "$(xcode-select -p)" == *.app/* ]]; then
+    stop "Xcode on this Mac is too old. Update it in the App Store, open it once, then run this again."
+  fi
+  (( admin )) || stop "Apple's command line tools on this Mac are from an older macOS, and only an administrator can replace them. System Settings › Users & Groups shows who that is. In that account, paste this into Terminal and press Install in the window that comes up:
+
+    sudo rm -rf /Library/Developer/CommandLineTools && xcode-select --install
+
+    When that is done, run this again in your own account:  ~/.local/share/blackbird/bin/setup"
+  stop "Apple's command line tools on this Mac are from an older macOS. Get the new ones with this line. It asks for your Mac's password, then press Install in the window that comes up:
+
+    sudo rm -rf /Library/Developer/CommandLineTools && xcode-select --install
+
+    When that is done, run this again:  ~/.local/share/blackbird/bin/setup"
 fi
 good "Apple's command line tools"
 
