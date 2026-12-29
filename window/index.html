@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'">
+<meta name="viewport" content="width=device-width">
+<meta name="color-scheme" content="light dark">
+<title>Blackbird</title>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" type="module"></script>
+</head>
+<body class="small fresh" data-view="chat">
+<svg hidden>
+  <symbol id="i-send" viewBox="0 0 16 16"><path d="M8 13V3M3.8 7.2 8 3l4.2 4.2"/></symbol>
+  <symbol id="i-grow" viewBox="0 0 16 16"><path d="M9.5 3h3.5v3.5M13 3 9 7M6.5 13H3V9.5M3 13l4-4"/></symbol>
+  <symbol id="i-shrink" viewBox="0 0 16 16"><path d="M12.5 7H9V3.5M9 7l4-4M3.5 9H7v3.5M7 9l-4 4"/></symbol>
+  <symbol id="i-close" viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></symbol>
+</svg>
+
+<main>
+  <h1 class="off">Blackbird</h1>
+  <header id="bar">
+    <nav aria-label="Views">
+      <button data-view="chat" aria-current="page">Talk</button>
+      <button data-view="saved">Saved</button>
+      <button data-view="watching" hidden>Watching <b id="watch-count"></b></button>
+      <button data-view="history">History</button>
+      <button data-view="settings">Settings<b id="setup-count" hidden></b></button>
+    </nav>
+    <p id="tools">
+      <button id="update" hidden>Update</button>
+      <button id="size" class="icon" title="Larger window" aria-label="Larger window"><svg><use href="#i-grow"/></svg></button>
+      <button id="hide" class="icon" title="Hide (Esc, or right ⇧ twice)" aria-label="Hide"><svg><use href="#i-close"/></svg></button>
+    </p>
+  </header>
+
+  <button type="button" id="mic" aria-pressed="false" title="Listen (fn twice)" aria-label="Listen"></button>
+  <p id="status" role="status">Starting</p>
+  <p id="hearing" aria-live="off" hidden></p>
+
+  <section id="alerts" aria-live="polite"></section>
+
+  <section class="view" id="chat" aria-label="Talk">
+    <ol id="turns"></ol>
+  </section>
+
+  <section class="view" id="saved" aria-label="Saved" hidden>
+    <form id="saved-form" hidden>
+      <label>Name <input name="name" maxlength="60" autocomplete="off" placeholder="Movie night"></label>
+      <label>What it does, one request on each line <textarea name="text" rows="3" placeholder="Open YouTube&#10;Volume 40&#10;Full screen"></textarea></label>
+      <p class="words"><button type="submit" class="main">Save</button><button type="button" id="cancel-saved">Cancel</button></p>
+    </form>
+    <h2>Commands</h2>
+    <ul id="saved-list" class="rows" role="list"></ul>
+    <p class="words end"><button id="add-saved">Add a command</button></p>
+    <h2 id="l-notes" tabindex="-1">What I know about you</h2>
+    <ul id="notes" class="rows" role="list" aria-labelledby="l-notes"></ul>
+  </section>
+
+  <section class="view" id="watching" aria-label="Watching" hidden>
+    <ul id="watch-list" class="rows" role="list"></ul>
+  </section>
+
+  <section class="view" id="history" aria-label="History" hidden>
+    <label id="find-label"><span class="off">Search history</span><input id="find" type="search" placeholder="Search" autocomplete="off"></label>
+    <p class="words" id="only-label"><button id="only" aria-pressed="false">What went wrong</button></p>
+    <div id="past"></div>
+    <p class="words end"><button id="forget">Clear history</button></p>
+  </section>
+
+  <section class="view" id="settings" aria-label="Settings" hidden>
+    <ul id="permissions" class="rows" role="list"></ul>
+    <div id="glow" class="group">
+      <div class="pick" role="radiogroup" aria-labelledby="l-shape"><span id="l-shape">Shape</span><p>
+        <label><input type="radio" name="glow_shape" value="veil">Veil</label>
+        <label><input type="radio" name="glow_shape" value="drift">Drift</label>
+        <label><input type="radio" name="glow_shape" value="dune">Dune</label></p></div>
+      <div class="pick dyes" role="radiogroup" aria-labelledby="l-color"><span id="l-color">Color</span><p>
+        <label title="Moon"><input type="radio" name="glow_color" value="moon" aria-label="Moon"><i></i></label>
+        <label title="Mist"><input type="radio" name="glow_color" value="mist" aria-label="Mist"><i></i></label>
+        <label title="Sage"><input type="radio" name="glow_color" value="sage" aria-label="Sage"><i></i></label>
+        <label title="Dawn"><input type="radio" name="glow_color" value="dawn" aria-label="Dawn"><i></i></label>
+        <label title="Lilac"><input type="radio" name="glow_color" value="lilac" aria-label="Lilac"><i></i></label>
+        <label title="Lagoon"><input type="radio" name="glow_color" value="lagoon" aria-label="Lagoon"><i></i></label></p></div>
+      <div class="pick" role="radiogroup" aria-labelledby="l-motion"><span id="l-motion">Moves with my voice</span><p>
+        <label><input type="radio" name="glow_motion" value="gentle">Gentle</label>
+        <label><input type="radio" name="glow_motion" value="lively">Lively</label>
+        <label><input type="radio" name="glow_motion" value="strong">Strong</label></p></div>
+      <label class="switch"><span>Show it on my screen while I talk</span><input type="checkbox" switch data-set="glow"></label>
+      <fieldset id="place" class="pick" role="radiogroup" aria-labelledby="l-place"><span id="l-place">Where on the screen</span><p>
+        <label><input type="radio" name="glow_spot" value="corner">Corner</label>
+        <label><input type="radio" name="glow_spot" value="top">Top</label>
+        <label><input type="radio" name="glow_spot" value="bottom">Bottom</label></p></fieldset>
+    </div>
+    <div class="group">
+      <label class="switch"><span>Listen when I tap fn twice</span><input type="checkbox" switch data-set="voice" data-restart></label>
+      <label class="switch"><span>Hear me better <small>uses 0.6 GB of memory</small></span><input type="checkbox" switch data-set="whisper" data-restart></label>
+      <label class="switch"><span>Read answers aloud</span><input type="checkbox" switch data-set="speak"></label>
+      <label id="names">Names to listen for <small>one on each line</small><textarea id="words" rows="2" spellcheck="false"></textarea></label>
+    </div>
+    <div class="group">
+      <label class="switch"><span>Open this window when I tap fn twice <small>otherwise right ⇧ twice</small></span><input type="checkbox" switch data-set="popup"></label>
+      <label class="switch"><span>Close the small window when it is done</span><input type="checkbox" switch data-set="autohide"></label>
+      <label class="switch"><span>Show answers on the screen</span><input type="checkbox" switch data-set="answers"></label>
+      <label class="switch"><span>Show my words in a small bar</span><input type="checkbox" switch data-set="bar"></label>
+      <label class="switch"><span>Remember what we did and what I tell you <small>sent to Claude at each start</small></span><input type="checkbox" switch data-set="memory"></label>
+      <label class="switch"><span>Remember what went wrong <small>only on this Mac</small></span><input type="checkbox" switch data-set="better"></label>
+      <label class="switch"><span>Open Blackbird when I log in</span><input type="checkbox" switch id="login"></label>
+    </div>
+    <ul id="version" class="rows group" role="list"></ul>
+    <p class="words end"><button id="restart">Restart</button><button id="quit">Quit</button></p>
+  </section>
+
+  <footer>
+    <p id="preview" hidden></p>
+    <form id="composer">
+      <label for="text" class="off">What should Blackbird do?</label>
+      <textarea id="text" rows="1" placeholder="Or type here" autocomplete="off" autocorrect="off" writingsuggestions="false" spellcheck="false"></textarea>
+      <button type="button" id="stop" title="Stop (Esc)" hidden>Stop</button>
+      <button type="submit" id="send" class="icon" title="Send (Return)" aria-label="Send" disabled><svg><use href="#i-send"/></svg></button>
+    </form>
+    <button type="button" id="new" title="Forget this conversation and start a new one">Start over</button>
+  </footer>
+</main>
+<canvas id="shape" aria-hidden="true"></canvas>
+</body>
+</html>

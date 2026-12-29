@@ -1,0 +1,21 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Mail (blackbird test)</title><style>
+body{font:15px -apple-system,sans-serif;margin:0;background:#f6f8fc;color:#202124}header{padding:14px 20px;font-size:20px}main{display:flex;gap:18px;padding:0 20px}
+#compose{background:#c2e7ff;border:0;border-radius:16px;padding:16px 26px;font-size:15px}ul{list-style:none;margin:0;padding:0;background:#fff;border-radius:12px;flex:1}li{padding:12px 16px;border-bottom:1px solid #eee}
+#box{position:fixed;right:40px;bottom:0;width:640px;background:#fff;box-shadow:0 4px 24px #0004;border-radius:10px 10px 0 0;display:none}#box h2{margin:0;font-size:14px;background:#f2f6fc;padding:10px 14px;border-radius:10px 10px 0 0}
+#box input{display:block;width:100%;box-sizing:border-box;border:0;border-bottom:1px solid #eee;padding:10px 14px;font-size:15px;outline:none}#text{min-height:270px;max-height:420px;overflow:auto;padding:12px 14px;outline:none}
+#bar{padding:8px 12px;display:flex;gap:8px;align-items:center;border-top:1px solid #eee}#send{background:#0b57d0;color:#fff;border:0;border-radius:18px;padding:9px 22px}#who{position:absolute;background:#fff;box-shadow:0 2px 12px #0004;border-radius:8px;left:14px;display:none}#who button{display:block;border:0;background:none;padding:10px 16px;font-size:15px;width:340px;text-align:left}#note{padding:10px 20px;color:#0b57d0}
+</style></head><body><header>Mail</header><main><button id="compose">Compose</button><ul><li>Welcome to the test mailbox</li><li>Nothing here is real, and nothing can be sent</li></ul></main><div id="note" role="status"></div>
+<section id="box" aria-label="New message"><h2>New message</h2><input id="to" placeholder="To" aria-label="To recipients" autocomplete="off"><div id="who"></div><input id="subject" placeholder="Subject" aria-label="Subject" autocomplete="off">
+<div id="text" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Message body"></div>
+<div id="bar"><button id="send">Send</button><select id="font" aria-label="Font"><option>Arial</option><option>Comic Sans MS</option><option>Courier New</option><option>Garamond</option><option>Georgia</option><option>Impact</option><option>Tahoma</option><option>Trebuchet MS</option><option>Verdana</option></select>
+<select id="size" aria-label="Font size"><option value="2">Small</option><option value="3" selected>Normal</option><option value="5">Large</option><option value="7">Huge</option></select><button id="b" aria-label="Bold">B</button><button id="u" aria-label="Underline">U</button></div></section>
+<script>
+const $=i=>document.getElementById(i),people=[["Andrew Lee","andrew.lee@example.com"],["Andrew Park","andrew.park@example.com"],["Dana Fox","dana@example.com"]];
+$("compose").onclick=()=>{$("box").style.display="block";$("to").focus()};
+$("to").oninput=()=>{const q=$("to").value.toLowerCase(),f=q?people.filter(p=>p.join(" ").toLowerCase().includes(q)):[];$("who").innerHTML="";f.forEach(p=>{const b=document.createElement("button");b.textContent=p[0]+" "+p[1];b.onmousedown=e=>{e.preventDefault();$("to").value=p[0]+" <"+p[1]+">";$("who").style.display="none";$("subject").focus()};$("who").append(b)});$("who").style.display=f.length?"block":"none"};
+let last=null;document.addEventListener("selectionchange",()=>{const s=getSelection();if(s.rangeCount&&$("text").contains(s.anchorNode))last=s.getRangeAt(0).cloneRange()});
+const back=()=>{const now=getSelection();if(now.rangeCount&&$("text").contains(now.anchorNode))last=now.getRangeAt(0).cloneRange();$("text").focus();if(last){const s=getSelection();s.removeAllRanges();s.addRange(last)}};
+$("font").onchange=()=>{back();document.execCommand("fontName",false,$("font").value)};$("size").onchange=()=>{back();document.execCommand("fontSize",false,$("size").value)};
+$("b").onmousedown=e=>{e.preventDefault();document.execCommand("bold")};$("u").onmousedown=e=>{e.preventDefault();document.execCommand("underline")};
+$("send").onclick=()=>{$("note").textContent="SENT (only on this page)";document.title="SENT - Mail (blackbird test)";$("box").style.display="none"};
+</script></body></html>

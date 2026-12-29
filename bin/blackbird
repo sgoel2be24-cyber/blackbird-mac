@@ -1,0 +1,36 @@
+#!/bin/zsh
+# blackbird: everyday commands run instantly on this Mac (⚡); anything else goes to
+# Haiku 5.5 through Claude Code on your Claude plan (🧠), which drives blackbird's own fast tools.
+# Usage: blackbird                 -> type requests one per line
+#        blackbird "open gmail"    -> run that first, then keep going
+#        blackbird --dry-run       -> show what each request would do, without doing it
+#        blackbird --stay          -> leave the keyboard in the app it drove, not back in Terminal
+#        blackbird --selftest      -> check permissions and time a few actions in Calculator
+#        blackbird --selftest web  -> time reading and clicking a Wikipedia page in Safari and Chrome
+#        blackbird --voice         -> live: talk while it works; "stop" ends what runs, replies are spoken
+#                                   (Apple's on-device recognition when installed, else Moonshine;
+#                                    --locale=en-IN etc. picks the English, --moonshine forces Moonshine)
+#                                   fn twice turns listening on/off (hold the second to talk); --talk-key=cmd+shift+k
+#                                   picks another, --always-listen starts listening
+#        blackbird --install-app   -> build Blackbird.app (blackbird in its own window) and let fn twice open it
+#        blackbird --update        -> install the newest version from GitHub (the window has a button for it)
+#        blackbird --install-speech -> let macOS download Apple's speech model for your locale
+#        blackbird --selftest haiku -> run three harmless real tasks through Haiku and log the timings
+#        blackbird --selftest haiku long -> three longer ones: Wikipedia search, YouTube, System Settings
+#        blackbird --selftest voice -> check the speech models, then the speaker and the microphone
+#        blackbird --selftest haiku all -> all six tasks (add nofast for the old way, noeyes without the screen)
+#        blackbird --selftest watch -> the screen watcher: speed, CPU, a real "tell me when", Haiku with/without screen
+#        blackbird --claude        -> a plain Claude Code session with the same tools (no instant path)
+
+PY="$HOME/.local/share/uv/tools/localdive/bin/python"
+BLACKBIRD="$HOME/.local/share/blackbird/blackbird.py"
+
+if [[ "$1" == "--claude" ]]; then
+  shift
+  export ENABLE_TOOL_SEARCH=false
+  exec claude --model claude-haiku-5-5 --effort low --tools "" \
+    --mcp-config "{\"mcpServers\":{\"blackbird\":{\"command\":\"$PY\",\"args\":[\"-I\",\"$BLACKBIRD\",\"--mcp\"]}}}" \
+    --strict-mcp-config --allowedTools "mcp__blackbird" "$@"
+fi
+
+exec "$PY" -I "$BLACKBIRD" "$@"

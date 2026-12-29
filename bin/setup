@@ -1,0 +1,66 @@
+#!/bin/zsh
+# Sets blackbird up on a Mac: what it needs, the speech models, the app. Safe to run again: what is there already stays.
+#   ~/.local/share/blackbird/bin/setup             everything
+#   ~/.local/share/blackbird/bin/setup --check     only say what is there and what is missing
+# It downloads about 2 GB. It never asks for a password: you sign in to Claude in the browser, and the macOS permissions are yours to give.
+
+HERE="$HOME/.local/share/blackbird"
+LOCALDIVE="localdive[all] @ git+https://github.com/EschatiaLabs/localdive@73a2567"
+export PATH="$HOME/.local/bin:$PATH"
+CHECK=0; [[ "$1" == "--check" ]] && CHECK=1
+missing=0
+
+say()  { print -P "%B$1%b" }
+good() { print "  ✓ $1" }
+bad()  { print "  ✗ $1"; missing=$((missing + 1)) }
+stop() { print "\n  ✗ $1"; exit 1 }
+# step <what> <is it there?> <how to get it>
+step() {
+  if eval "$2" >/dev/null 2>&1; then good "$1"; return; fi
+  if (( CHECK )); then bad "$1"; return; fi
+  say "→ $1 …"
+  eval "$3" || stop "$1: that did not work. Run this again when you have read what it says above."
+  eval "$2" >/dev/null 2>&1 || stop "$1: installed, but still not found."
+  good "$1"
+}
+
+say "blackbird setup"
+system=$(sw_vers -productVersion)
+(( ${system%%.*} >= 26 )) || stop "blackbird needs macOS 26 or newer; this Mac has $system. It is free: System Settings › General › Software Update."
+good "macOS $system"
+[[ $(uname -m) == arm64 ]] && good "Apple chip" || print "  ! an Intel Mac: never tried there"
+[[ "${0:A:h:h}" == "${HERE:A}" ]] || stop "this folder has to be at $HERE (it is at ${0:A:h:h})."
+if ! xcode-select -p >/dev/null 2>&1; then
+  (( CHECK )) || xcode-select --install >/dev/null 2>&1
+  stop "Apple's command line tools are missing. Press Install in the window that comes up (or run: xcode-select --install), wait until it is done, then run this again."
+fi
+good "Apple's command line tools"
+
+step "uv (brings Python)" "command -v uv" "curl -LsSf https://astral.sh/uv/install.sh | sh"
+step "Claude Code" "command -v claude" "curl -fsSL https://claude.ai/install.sh | bash"
+step "localdive (what blackbird runs on)" "[[ -x ~/.local/share/uv/tools/localdive/bin/python ]]" "uv tool install --python 3.12 '$LOCALDIVE'"
+step "the blackbird command" "[[ ~/.local/bin/blackbird -ef $HERE/bin/blackbird ]]" "mkdir -p ~/.local/bin && ln -s '$HERE/bin/blackbird' ~/.local/bin/blackbird"
+step "~/.local/bin in your PATH" "env -i HOME='$HOME' TERM=dumb /bin/zsh -lic 'command -v blackbird' </dev/null" "print 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.zshrc"
+step "Whisper (600 MB)" "[[ -s $HERE/whisper/ggml-large-v3-turbo-q5_0.bin && -s $HERE/whisper/ggml-silero-v6.2.0.bin && -s $HERE/whisper/libwhisper-all.a ]]" "blackbird --install-whisper"
+step "Cohere Transcribe (500 MB)" "[[ -s $HERE/cohere/text-q8.gguf && -s $HERE/cohere/mmproj-q8.gguf && -s $HERE/cohere/libllama-all.a ]]" "blackbird --install-cohere"
+if (( ! CHECK )); then
+  say "→ Apple's speech model …"
+  blackbird --install-speech || print "  ! not installed; Whisper does without it. Later: blackbird --install-speech"
+fi
+step "Blackbird.app" "[[ -d ~/Applications/Blackbird.app ]]" "blackbird --install-app"
+
+print
+if (( ! CHECK )) && [[ -t 0 ]] && ! claude auth status >/dev/null 2>&1; then
+  say "→ Sign in to Claude in the browser window that opens …"
+  claude auth login
+fi
+claude auth status >/dev/null 2>&1 && good "signed in to Claude" || bad "not signed in to Claude yet. Run:  claude auth login"
+(( CHECK )) && { (( missing )) && print "\n$missing missing. Run $HERE/bin/setup" || print "\nAll there."; exit $(( missing > 0 )) }
+open -a "$HOME/Applications/Blackbird.app"
+cat <<'END'
+
+Left for you:
+  1. On Blackbird's Settings page allow Accessibility, Screen Recording and Microphone.
+  2. System Settings › Keyboard › "Press 🌐 key to" › Do Nothing.
+  3. Tap fn twice and talk.
+END

@@ -1,0 +1,4 @@
+# Names Apple's speech recognition should expect when you talk to blackbird --voice, one per line.
+# Add channels, people, sites and apps it mishears. (Moonshine ignores this list.)
+GothamChess
+Gotham Chess

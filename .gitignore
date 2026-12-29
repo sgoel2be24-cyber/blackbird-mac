@@ -1,0 +1,23 @@
+# built from the .swift sources on first use
+blackbird-keys
+blackbird-listen
+blackbird-hear
+blackbird-watch
+blackbird-bar
+blackbird-pen
+blackbird-read
+# what runs and what was heard: stays on this Mac
+live/
+*.log
+.stop
+# local backups and caches
+*.bak-*
+__pycache__/
+.DS_Store
+# Whisper: its library and models (blackbird --install-whisper)
+whisper/
+# Cohere Transcribe: likewise (blackbird --install-cohere)
+cohere/
+*.new
+# your settings and saved commands
+settings.json
