@@ -142,7 +142,8 @@ def polite(actuator: Any, panel: Panel) -> Any:
 # answers: a question from blackbird, the answer to yours, or what went wrong shows for a few seconds. better: notice what went wrong (blackbird-notice.py).
 # memory: a new conversation is told where you left off (blackbird-memory.py)
 DEFAULTS = {"speak": True, "voice": True, "whisper": True, "autohide": True, "popup": False, "bar": False, "answers": True, "saved": [],
-            "better": True, "memory": True, "glow": True, "glow_shape": "veil", "glow_color": "mist", "glow_spot": "corner", "glow_motion": "lively"}
+            "better": True, "memory": True, "glow": True, "glow_shape": "veil", "glow_color": "mist", "glow_spot": "corner", "glow_motion": "lively", "smart": True}
+# smart: Sonnet 5.6 thinks; off: Haiku 5.5, which uses less of your Claude plan's limit
 # glow: the animation that floats over your windows while blackbird listens and works, and what you can choose about it
 CHOICES = {"glow_shape": ("veil", "drift", "dune"), "glow_color": ("moon", "mist", "sage", "dawn", "lilac", "lagoon"), "glow_spot": ("corner", "top", "bottom"),
            "glow_motion": ("gentle", "lively", "strong")}
@@ -205,7 +206,7 @@ History, HISTORY_MOST = MEMORY.History, MEMORY.SHOWN
 _COLOUR = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _MARKS = {"⏹": "stopped", "✗": "error", "🔑": "signed_out", "💬": "answer"}
 _SILENT = ("›", "🔈", "🎙 listening", "🎙 not listening")  # shown in another way
-_FAILED = re.compile(r"(?:Haiku|Opus) (?:error:|stopped unexpectedly)|[✋⏸] ")  # what went wrong, without a ✗
+_FAILED = re.compile(r"(?:Haiku|Sonnet|Opus) (?:error:|stopped unexpectedly)|[✋⏸] ")  # what went wrong, without a ✗
 _DEAF = re.compile(r"(?:the )?microphone (?:problem:|sends only silence)|could not listen again|listening stopped for good")  # only you can put that right
 _HEARS = ("microphone back", "listening again")
 
@@ -323,8 +324,8 @@ _WRONG: list[tuple[re.Pattern[str], str]] = [(re.compile(form, re.S), short) for
     (r"this Blender was opened (?:before|without) .*", "Quit Blender, ask again"),
     (r"no window (?:is )?in front", "No window here"),
     (r"no answer for .*|its session ended", "No answer"),
-    (r"(?:Haiku|Opus) error: .*(?:overloaded|busy|\b5[02]\d\b).*", "Claude is busy"),
-    (r"(?:Haiku|Opus) (?:error: |stopped unexpectedly).*", "Ask again"),
+    (r"(?:Haiku|Sonnet|Opus) error: .*(?:overloaded|busy|\b5[02]\d\b).*", "Claude is busy"),
+    (r"(?:Haiku|Sonnet|Opus) (?:error: |stopped unexpectedly).*", "Ask again"),
     (r"Paused, .*", "Paused: say “go on”"),
     (r"you went to another app, .*", "Stopped: you switched apps"),
 )]
@@ -708,7 +709,8 @@ class Bar:
             return self._look(self.hearing if len(self.hearing) < 170 else "…" + self.hearing[-168:].partition(" ")[2], "listening", soft=True)
         if self.work:
             thinks = self.waits and now - self.worked > 0.3 and self.bridge.haiku is not None  # no instant step: a model is at it
-            return self._look(self.work[0], self.bridge.haiku.now.NAME if thinks else self.work[1])
+            who = self.bridge.haiku.now.NAME if thinks else self.work[1]
+            return self._look(self.work[0], "Haiku" if who == "Sonnet" else who)  # (one lamp for both)
         if until > now:
             return self._look(text, lamp, buttons, through=False)
         if self.listened:
@@ -1166,7 +1168,7 @@ class Bridge:
                 more = " then ".join(rest)
                 opens = next((s for s in reversed(steps) if s.kind in ("open", "url", "search")), None)
                 if opens is not None:  # then the rest is about that, not about what is in front now
-                    who = "Opus" if S["for_opus"](more, str(opens.data) if opens.kind == "open" else "") else "Haiku"
+                    who = "Opus" if S["for_opus"](more, str(opens.data) if opens.kind == "open" else "") else self.haiku.haiku.NAME
                 else:
                     who = self.haiku.route(more).NAME
                 who = who if rest else ""
@@ -1195,6 +1197,8 @@ class Bridge:
             self.bar.demo = name == "glow_motion"
             self.bar.tries = time.monotonic() + (6 if self.bar.demo else 4) if self.settings["glow"] else 0.0
             self.bar.wake.set()
+        if name == "smart" and hasattr(self.haiku, "think_with"):
+            threading.Thread(target=lambda: (self.haiku.think_with(value), self.haiku.warm(True)), daemon=True).start()
         if name == "speak" and self.voice is not None:
             self.voice.muted = not value
             if not value:

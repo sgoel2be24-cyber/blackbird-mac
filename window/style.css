@@ -97,7 +97,7 @@ body:not(.small, [data-view=chat], .listening, .busy) #status { display: none; }
 .open .steps { display: grid; gap: 4px; text-align: left; }
 .open .steps li { display: grid; grid-template-columns: 44px 1fr; }
 .open .steps time { display: block; font-variant-numeric: tabular-nums; }
-.open .steps .instant, .open .steps .Haiku, .open .steps .Opus { color: var(--ink); }
+.open .steps .instant, .open .steps .Haiku, .open .steps .Sonnet, .open .steps .Opus { color: var(--ink); }
 .steps small { display: block; }
 .why, .reply.bad { color: var(--bad) !important; }
 .steps small.ask { color: var(--tone); }

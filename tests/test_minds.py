@@ -206,6 +206,27 @@ m.get_ready(); check("a warm-up that meets the limit: Haiku from the start", unt
 n = haikus(); trace, shown, _ = ask(m, "make it yellow"); check("... without a word about it", haikus() == n + 1 and not any("↪" in x for x in shown), shown)
 m.opus.warm = real_warm; m.rest_until = 0.0
 
+# ---------------------------------------------------------------- Sonnet does nearly everything, Haiku when Sonnet may not be used now
+until(lambda: not m.opus.lock.locked() and not m.haiku.lock.locked()); FRONT[:] = ["Safari", "Mars"]; m.ended -= 60
+check("nearly everything is Sonnet's", type(m.haiku) is sd.Sonnet and m.haiku.MODEL == "claude-sonnet-5-6" and issubclass(sd.Sonnet, sd.Haiku) and sd.WINDOW.DEFAULTS["smart"] is True, m.haiku)
+ask(m, "what is on Mars")
+for word, why, rest in (("SONNET-LIMIT", "limit", 1700), ("SONNET-GONE", "exist", 1700), ("SONNET-BUSY", "busy", 100)):
+    n = len(asked()); trace, shown, took = ask(m, f"{word} open the map")
+    check(f"{word}: Haiku does it, {took:.1f} s", trace["reply"] == "Fine." and trace["ok"] and type(m.haiku) is sd.Haiku and m.now is m.haiku and any("↪ Sonnet" in x and why in x and "Haiku does" in x for x in shown) and took < 1.5, (took, shown, trace))
+    check("... for a while", rest < m.down_until - time.monotonic() <= 1800, m.down_until - time.monotonic())
+    check("... knowing what was before", ("what is on Mars" if word == "SONNET-LIMIT" else "is it Sonnet again") in asked()[-1] and f"{word} open the map': nothing" not in asked()[-1], asked()[-1])
+    trace, shown, took = ask(m, f"{word} and the next one"); check("... the next request does not wait", trace["reply"] == "Fine." and took < 0.4 and not any("↪" in x for x in shown), (took, shown))
+    m.down_until = time.monotonic() - 1; trace, shown, took = ask(m, "is it Sonnet again"); check("... then Sonnet again, told of it", type(m.haiku) is sd.Sonnet and trace["reply"] == "Fine." and "and the next one" in asked()[-1], (m.haiku.NAME, asked()[-1]))
+FRONT[:] = ["Blender", ""]; m.rest_until = 0.0; trace, shown, took = ask(m, "OPUS-LIMIT SONNET-LIMIT draw a boat"); check("neither Opus nor Sonnet: Haiku", trace["reply"] == "Fine." and trace["ok"] and sum("↪" in x for x in shown) == 2 and type(m.haiku) is sd.Haiku, shown)
+FRONT[:] = ["Safari", "Mars"]; m.rest_until = m.ended = 0.0; m.down_until = time.monotonic() - 1; ask(m, "back to the map")
+trace, shown, took = ask(m, "SONNET-ODD open the map"); check("another error is said as it is, and changes nothing", not trace["ok"] and type(m.haiku) is sd.Sonnet and not any("↪" in x for x in shown), shown)
+real_warm = sd.Sonnet.warm; sd.Sonnet.warm = lambda self, prime=False: {"gave_up": "You've hit your limit · resets 5pm"}
+fresh = sd.Minds(); fresh.warm(True); check("the limit met while getting ready: Haiku from the start", type(fresh.haiku) is sd.Haiku and fresh.haiku.alive()); fresh.haiku.end(); sd.Sonnet.warm = real_warm
+m.down_until = 0.0; m.think_with(False); check("switched off in the settings: Haiku", type(m.haiku) is sd.Haiku and m.now is m.haiku)
+trace, shown, _ = ask(m, "and now"); check("... which knows what was before", trace["reply"] == "Fine." and "is it Sonnet again" in asked()[-1], asked()[-1])
+m.think_with(True); check("... and on again", type(m.haiku) is sd.Sonnet); ask(m, "hello again"); check("... it goes on", "and now" in asked()[-1], asked()[-1])
+was = sd.WINDOW.settings; sd.WINDOW.settings = lambda: was() | {"smart": False}; off = sd.Minds(); check("switched off, it starts with Haiku, and stays so", type(off.haiku) is sd.Haiku and (off._step_up() or type(off.haiku) is sd.Haiku)); sd.WINDOW.settings = was
+
 # "faster" is told to Haiku while it goes on; what builds in Blender reads no such note, so there it stops and goes on (review of 2026-12-24)
 was = m.now, m.haiku.tell, m.opus.tell, sd._front_app; told = []
 m.haiku.tell = m.opus.tell = lambda text: told.append(text) or True

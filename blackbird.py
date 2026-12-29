@@ -64,7 +64,7 @@ import unicodedata
 from collections import deque
 from pathlib import Path
 from typing import Annotated, Any
-from urllib.parse import quote, quote_plus, urlsplit
+from urllib.parse import quote, quote_plus, unquote_plus, urlsplit
 
 FLAGS = {"--dry-run", "--mcp", "--stay", "--selftest", "--voice", "--app"}
 DRY = "--dry-run" in sys.argv
@@ -104,6 +104,10 @@ SYSTEM = """You control this Mac with the blackbird tools. The user types a requ
 - Only money is different. Before the click that pays, buys, orders, books or subscribes, always ask once what it is and what it costs ("Buy it for 24 euros?") and end your turn, also when "buy this" was the whole request: the price is what they say yes to. After their yes click it with confirmed=true.
 - Sending and deleting are not: "send it", "delete this mail", "email Anna that I'm late", "run that in the Terminal" is their OK already. Call act with confirmed=true for it at once, and send only when everything they told you is in it: who it goes to and what it says. Ask first ("Delete 3 files?", in a few words that name what, and end your turn) only when it would send, delete or throw away something they did not ask for, or when the words can mean two different people or things. When they have you write, type or draft something, leave it there unsent and do not ask whether to send it.
 - An address on the site already in front, or after "new tab", loads in that tab; others open a new tab. So do not press cmd+t before opening an address.
+- What they expect to happen counts, not the words. "I can't hear it" is louder, "I can't read this" is zoom in, "not that one" is back and the next one. Look at the screen and at what was done before, and do what a person sitting beside them would do.
+- Stay where they are. "There", "on it", "that tab", and whatever can only be on the site they were just on, mean the tab in front, or the one opened last: go on in it, with its own search field, links and buttons. A new tab only when they say so.
+- Only the words meant for the field are typed or searched for. "... okay stop", "that's it", "no wait", "and sort them by price", "until you see Sony" are said to you: do them, never write them. A search is done when its results show, and a hunt when the thing is on screen: stop there, open nothing they did not ask for.
+- Much on a screen has no words. A gear is Settings, three lines are the menu, three dots more options, a heart the wishlist or a like, a bell notifications, a bin delete, a pencil edit, a paper plane send, a person the account, a magnifying glass search. "(no name)" in the list is such an icon, and its place often says which; else act with steps [] and picture=true shows them with their numbers. Never say that something is not there before you have looked that way, in the menus and further down.
 - act's result already says which window is in front. Do not wait or look again just to check that it worked. "the_person_says" in it is what they said to you meanwhile: follow it from your next act on, and go on.
 - Set last=true on the act that finishes the request: the person sees what act did, so the turn ends there, at once, without a reply. Use it for nearly every request that only asks you to do something (open, click, type, scroll, close, start a new chat). Leave it out when they asked a question, when you must read the result or do more after it.
 - act looks out for what gets in the way. "covered by ...", "came_up" and "new_on_screen" show what appeared, with ids to click: a prompt, a cookie notice, a banner, a question about saving. If it is on the way to what was asked, answer it yourself and finish the request; never ask the person about it. Take the choice that gives away least: "Don't allow", "Only necessary" or "Reject all", "Not now" or "Later", and the close button of a banner (never its other buttons, like Restart); "Save" for what you just changed yourself. Ask only when the request itself needs the permission (a call needs the microphone), or when the answer would delete, send, buy or throw something away.
@@ -943,7 +947,59 @@ def _the_cross(elements) -> Spot | None:
     return Spot(x, y, e.name, e.role, tuple(e.box))
 
 
+# What people call an icon by its looks, and what such a control is called by those who made it.
+_ICONS = [(re.compile(looks, re.I), re.compile(called, re.I)) for looks, called in (
+    (r"gears?(?: ?wheel)?|cog(?: ?wheel)?|settings? (?:gear|wheel|cog)", r"(?:quick |open |your )*(?:settings?|preferences|options)(?: menu)?"),
+    (r"(?:menu (?:with |that has )?(?:the )?)?(?:three|3) (?:horizontal |little |small )?(?:lines|bars|stripes)(?: menu)?|(?:ham)?burger(?: menu)?",
+     r"(?:open |main |global |side ?|expand |toggle |show |navigation |site |app )*(?:menu|navigation(?: menu)?|guide|sidebar|side ?bar|nav|drawer)"),
+    (r"(?:three|3) (?:little |small |vertical |horizontal )?(?:dots|points)(?: menu)?|kebab(?: menu)?|ellipsis|dots",
+     r"(?:see |show |open )?more(?: (?:actions?|options?|menu|tools|settings))?|(?:options|actions|overflow|more options)(?: menu)?|customi[sz]e and control.*|action menu"),
+    (r"hearts?", r"(?:add |save )?(?:to )?(?:my |your )?(?:wish ?list|favou?rites?)|(?:un)?like|love|save|favou?rite|like this.*"),
+    (r"bell|alarm bell", r"(?:\d+ )?(?:new |unread |open |show )*(?:notifications?|alerts?|activity)(?:\W.*)?"),
+    (r"(?:trash|rubbish|garbage|waste)(?: ?(?:can|bin|basket))?|(?:dust)?bin|bin", r"delete|(?:move to )?(?:the )?(?:trash|bin)|remove|discard(?: draft)?"),
+    (r"(?:paper )?(?:air|aero)?plane|paper plane", r"send(?: (?:message|now|mail|email|reply))?|submit"),
+    (r"magnif(?:ying glass|ier)|looking glass|lens", r"search(?: button)?"),
+    (r"star", r"(?:not )?starred|star|(?:add|save) to favou?rites|favou?rite|bookmark(?: this.*)?"),
+    (r"pencil|pen", r"edit(?: .{1,20})?|compose|new (?:message|mail|note|post)|rename"),
+    (r"(?:little )?house", r"home(?: ?page)?"),
+    (r"(?:my |the )?(?:profile|account) (?:picture|photo|pic|image|icon)|avatar|my (?:face|photo|picture)|(?:little )?(?:person|man|head)",
+     r"(?:your |my |google |open |user )*(?:account|profile|avatar)(?: (?:menu|picture|settings|photo))?(?:\W.*)?|you"),
+    (r"paper ?clip|clip", r"(?:attach|add)(?: (?:a |an )?(?:files?|attachments?|photos?.*|documents?))?"),
+    (r"mic(?:rophone)?", r"(?:search )?(?:with|by) (?:your )?voice|search (?:with your|by) voice|voice (?:search|message|input|typing|mode)|dictat\w+|(?:un)?mute(?: (?:my )?microphone)?|turn (?:on|off) (?:the )?microphone|record(?: .*)?"),
+    (r"(?:loud)?speaker", r"(?:un)?mute(?: \(m\))?|volume|sound"),
+    (r"smil(?:e|ey)(?: face)?|emoji|smiling face", r"(?:insert |add |open |choose )*(?:emojis?|reactions?|smileys?)(?: .*)?"),
+    (r"funnel", r"(?:search |show |open )*filters?"),
+    (r"(?:shopping )?(?:cart|trolley|basket)", r"(?:my |shopping |view |open |your )*(?:cart|bag|basket|trolley)(?:\W.*)?"),
+    (r"thumbs? ?up", r"like(?: this.*)?|(?:i )?like this.*"), (r"thumbs? ?down", r"dislike(?: this.*)?"),
+    (r"(?:back|left) arrow|arrow (?:to the |pointing )?(?:back|left)", r"(?:go |navigate )?back(?: to .*)?|previous(?: .*)?"),
+    (r"(?:forward|right) arrow|arrow (?:to the |pointing )?(?:forward|right)", r"(?:go )?forward|next(?: .*)?"),
+    (r"plus(?: sign)?", r"(?:add|new|create|insert)(?: .{1,25})?|\+"),
+    (r"printer", r"print(?: .*)?"),
+)]
+_ICON_WORD = re.compile(r"^(?:on )?(?:(?:the|a|an|that|this|little|small|tiny|big|blue|red|white|black|grey|gray|green|yellow) )*(.+?)(?: (?:icon|button|sign|symbol|logo|thing))?$", re.I)
+
+
+def icon_called(description: str) -> re.Pattern | None:
+    """ "the gear", "three dots": the names such an icon has; None when the words are no icon's looks."""
+    bare = m.group(1) if (m := _ICON_WORD.match(" ".join(description.lower().split()).strip("\"'"))) else ""
+    return next((called for looks, called in _ICONS if looks.fullmatch(bare)), None)
+
+
+def _by_its_looks(called: re.Pattern, description: str, elements, enabled: bool) -> Spot | None:
+    """The one control with such a name. With two of them, or none, somebody has to look (never "Gears of War" for the gear)."""
+    bare = _ICON_WORD.match(" ".join(description.lower().split()).strip("\"'")).group(1)
+    there = [e for e in elements if e.visible and e.enabled == enabled and e.role in CONTROL_ROLES and e.name]
+    names = lambda e: " ".join(re.sub(r"\s*\((?:[a-z]|shift\+[a-z]|⌘.*)\)$", "", e.name.lower()).split())
+    found = [e for e in there if names(e) == bare] or [e for e in there if e.role != "textbox" and called.fullmatch(names(e))] \
+        or [e for e in there if e.role != "textbox" and re.match(rf"{re.escape(bare)}(?!\w)", names(e)) and len(names(e).split()) <= 4]  # "Star 40", "Emoji picker"
+    if len({(names(e), e.center) for e in found}) != 1:
+        return None
+    return Spot(*found[0].center, found[0].name, found[0].role, tuple(found[0].box))
+
+
 def _best_match(description: str, elements, enabled: bool = True) -> Spot | None:
+    if (called := icon_called(description)) is not None:
+        return _by_its_looks(called, description, elements, enabled)
     d = description.lower().strip().strip("\"'")
     d = re.sub(r"^(?:on )?(?:the|a|an) ", "", d)
     role = None
@@ -1150,6 +1206,8 @@ def find_spot(description: str, wait: float | None = None, changed: bool = False
             tried = True
             if MAC.close_panel():
                 continue
+        if icon_called(description) is not None and time.monotonic() > end - (2.0 if MCP_MODE else 0.6):
+            raise LookupError(f"could not find one {description!r} by its name: an icon says what it is only to the eye")
         untold, read = 0 if page_is_told() else untold + 1, False
         if untold > 1:  # (once is a page that is just loading)
             spot, read = read_spot(description), True
@@ -1706,6 +1764,7 @@ class Step:
         self.browser: str | None = None  # for a web address: the browser the command named
         self.here = False  # for a web address: load it in the tab in front (a search on that site)
         self.own_tab = False  # ... or never there: it was asked for in a new tab
+        self.pointed = False  # for a search: "there", "in that tab"
 
 
 OPENED = [-1e9]  # when an address was last opened: its page may still be on its way
@@ -1903,7 +1962,9 @@ def _dont_save() -> None:
 
 
 _HERE = re.compile(r"\s+(?:in|on|at|from) (?:it|there|here|this|that|this one|this site|this page|the site|"
-                   r"the page|that site|that page)$|\s+(?:for me|please)$", re.I)
+                   r"the page|that site|that page|(?:this|that|the same|same|the current) (?:tab|page|site|website|window|one))$|\s+(?:for me|please)$", re.I)
+_JUST_HERE = re.compile("".join(rf"(?<!\b{word})" for word in ("get go be been out up over down in from is are was were am i'm i’m we're we’re who's who’s he's she's you i we hi hey hello live living stay drive work right know near around "
+                                                               "still not always almost already anybody anyone somebody someone nobody everybody everyone help bring take back back:").split()) + r"\s+(?:there|here)$", re.I)
 
 
 def _load_mac():
@@ -1964,6 +2025,8 @@ def _query(text: str) -> str:
     """A search query without the words that only point at the page: "Gotham Chess in it"."""
     while (shorter := _HERE.sub("", text)) != text and not (text.lower().endswith("please") and not _PLEASE.search(text)):  # ("pretty please")
         text = shorter
+    if len(text.split()) <= 5 and "," not in text:  # "messi there"; not "how to get rid of ants, I need to cook here"
+        text = _JUST_HERE.sub("", text)
     return _PLEASE.sub("", text.strip())
 
 
@@ -2703,8 +2766,9 @@ def _parse(cmd: str) -> list[Step] | None:
     if m and (q := _query(m.group(1))) in SITES and len(q) >= 4 and q not in ("2048", "excalidraw"):  # "search YouTube on it" (19:51)
         return _parse(f"open {q}")
     if m and (q := re.sub(r" real quick$", "", _query(m.group(1)))):
-        return [Step(f"search {q!r} on the site in front, else Google", lambda: None, kind="search",
-                     data=q)]
+        step = Step(f"search {q!r} on the site in front, else Google", lambda: None, kind="search", data=q)
+        step.pointed = bool(_POINTS_THERE.search(m.group(1))) and not re.search(r"\b(?:there|here)$", q)
+        return [step]
 
     m = re.match(r"^(?:open|go to|visit) (youtube|amazon|github|google maps|maps|wikipedia) (?:and |, )?(?:then )?"
                  r"(?:search|look up|find)(?: for)? (.+)$", low)
@@ -3196,6 +3260,35 @@ def _two_in_one(clause: str) -> list[str]:
     return [clause]
 
 
+_SO = r"(?:(?:ok(?:ay)?|alright|all right|right|and|then|now|so|yeah|yes|no)[\s,.]+)"
+_NO_MORE = re.compile(rf"(?:[\s,.;!?]|^)(?:{_SO}*(?:that['’]?s (?:it|all|enough)|that (?:is|will be|would be) (?:it|all|enough)|stop (?:it|now|there|here|typing|searching|writing)|never ?mind|forget (?:it|that)|"
+                      rf"scratch that|(?:delete|remove|cancel|undo) (?:that|it|this)|no wait|wait,? no|(?:don['’]?t|do not) (?:type|write|search|send)\b.*)|{_SO}+(?:stop|enough|done|finish(?:ed)?|wait|cancel|send|go|full stop)(?: (?:it|that|now|please))*)"
+                      r"[\s.,!]*(?:$|(?:(?:and|then|now|okay|ok|so)\b[\s,]*)+)|\bfull stop[\s.]*$", re.I)
+_IN_A_FIELD = re.compile(r"\bin(?:to|side)? (?:the |that |this )?(?:(?:search|address|url|message|text|chat|subject|comment) ?)(?:bar|box|field)\b", re.I)
+_POINTS_THERE = re.compile(r"\bthere\W*$|(?<!near )(?<!around )(?<!from )\bhere\W*$|\b(?:in|on|at) (?:that|this|the same|that same) (?:tab|page|site|window|one)\W*$|\bin (?:it|that)\W*$", re.I)
+_IN_THAT_TAB = re.compile(r"\s*(?:(?:okay|ok|now|and|then|so)[\s,]+)*(?:in|on) (?:that|this|the same|that same) (?:tab|page|site)[\s,]+(?=\w)", re.I)
+_FOR_YOU = re.compile(r"\b(?:and|then|,)\s+(?:(?:then|also|please|just|now)\s+)*(?:sort|filter|tell me|show me|find me|pick|choose|give me|let me|check|compare|add (?:it|the|one|that|them)|buy|open|click|stop|see (?:if|which|what|whether)|read|"
+                      r"get me|order (?:it|the|one|them)|scroll|select|close|save (?:it|the|that)|put (?:it|the|them)|take me|remove|play (?:it|the|one))\b|\b(?:until|till|as soon as|and when|when) (?:you|it|there|i)\b", re.I)
+_POINTS_BACK = re.compile(r"^(?:for )?(?:(?:it|that|this|these|those|them|him|her|the same)(?=$|\s+(?:on|in|there|here|again|now|too|also|and|instead|as well)\b)|something (?:else|like (?:it|that|this)|cheaper|better|similar)\b|"
+                          r"(?:another|more|cheaper|better|similar|other|the other|the first|the second|the last|the next)(?: ones?)?$)|"
+                          r"\b(?:in|on) (?:that|this|the same|the other|the first|the last|the youtube|the new) (?:tab|window|page|site)\b", re.I)
+
+
+def ends_unclear(step: Step) -> bool:
+    """Do the words to type or to search for run on into something said to blackbird? "search for the weather in Delhi okay stop" searched for all
+    of it, "… and sort them by price" too (2026-12-29). Whoever knows what was meant has to say where they end: Claude does."""
+    if step.kind not in ("search", "type") and not (step.kind == "url" and " search " in f" {step.label}"):
+        return False
+    words = str(step.data[0]) if step.kind == "type" else str(step.data) if step.kind == "search" else unquote_plus(str(step.data).rsplit("=", 1)[-1])
+    if step.kind == "type":
+        n = len(words.split())
+        return n > 1 and (bool(m := _NO_MORE.search(words)) and m.start() > 0 and (m.end() == len(words) or n <= 40) or n <= 25 and bool(_IN_A_FIELD.search(words)))
+    for_you = _FOR_YOU.search(words)
+    if for_you and re.match(r"(?:how|what|why|when|where|who|which|can|could|should|is|are|do|does)\b", words, re.I) and not re.search(r"\b(?:tell me|show me|sort|filter|stop|give me|let me|read)\b", for_you.group(), re.I):
+        for_you = None  # "how to open and close a window"
+    return bool(_NO_MORE.search(words) or for_you or _POINTS_BACK.search(words))
+
+
 def split_plan(request: str, strict: bool = True) -> tuple[list[Step], list[str], list[str]]:
     """(fast steps, the clauses they do, the clauses left for Haiku).
 
@@ -3205,6 +3298,11 @@ def split_plan(request: str, strict: bool = True) -> tuple[list[Step], list[str]
     address in the request.
     """
     browser = None
+    if strict and not MCP_MODE:
+        request = without_its_end(request)
+    there = False
+    if strict and not MCP_MODE and (m := _IN_THAT_TAB.match(request)) and front_browser():
+        request, there = request[m.end():], True  # it is in front
     if (m := _IN_BROWSER.match(request.strip().rstrip(".!?"))) and len(split_clauses(m.group(1))) > 1:
         request, browser = m.group(1), BROWSERS[m.group(2).lower()]
     clauses = [part for clause in split_clauses(request) for part in _two_in_one(clause)]
@@ -3238,6 +3336,8 @@ def split_plan(request: str, strict: bool = True) -> tuple[list[Step], list[str]
             got = [st for part in did for st in part] if did and all(did) else None
         if got and strict and any(st.kind == "click" and not _plain_click(st.data[0]) for st in got):
             got = None
+        if got and strict and not MCP_MODE and (any(map(ends_unclear, got)) or _POINTS_THERE.search(clause) and not steps and any(st.kind in ("search", "url") for st in got) and not front_browser()):
+            got = None  # (the tab they mean is behind something: where_note says which)
         if got and strict and any(st.kind == "video" for st in got) and any(st.kind in ("url", "search") for st in steps):
             got = None  # a results page that just opened is still moving: Haiku picks from what it shows
         if got and strict and any(st.data == "Send" for st in got) and any(st.kind in ("search", "url", "open") for st in steps):
@@ -3258,6 +3358,8 @@ def split_plan(request: str, strict: bool = True) -> tuple[list[Step], list[str]
         if st.kind == "video" and st.label.startswith("play the first") and (app := browser or NOTES is not None and not MCP_MODE and BROWSERS.get(NOTES.browser("youtube.com"))):
             st.run = lambda q=st.data, app=app: _play_first(q, app)
     merged: list[Step] = []
+    if there and steps and steps[0].kind == "search":
+        steps[0].pointed = True
     for st in steps:  # "go to YouTube and search X": the results page at once, not the home page first
         prev = merged[-1] if merged else None
         if (st.kind == "search" and prev is not None and prev.kind == "url"
@@ -3324,8 +3426,31 @@ def page_title(title: str | None) -> str:
     return re.sub(r"(?:\s*[🔊🔉🔈🔇]\ufe0f?)+\s*$", "", title or "").strip()
 
 
-def same_site(url: str, title: str) -> bool:
-    """Is the tab with this title on the site this address belongs to? ("Inbox (9) - … - Gmail")"""
+_ITS_OWN = {"mail", "docs", "drive", "calendar", "music", "meet", "maps", "photos", "translate", "chat", "outlook", "aws", "console", "gemini", "news", "play", "books", "studio", "keep", "contacts"}
+
+
+def site_host(url: str) -> tuple[str, str]:
+    """(the site, its part) of an address: ("google.com", "mail"), ("flipkart.com", "")."""
+    names = (urlsplit(url if "://" in url else f"https://{url}").hostname or "").lower().split(".")
+    keep = 3 if len(names) > 2 and len(names[-1]) == 2 and names[-2] in {"co", "com", "org", "net", "ac", "gov", "edu"} else 2
+    part = [name for name in names[:-keep] if name not in {"www", "m", "mobile", "en", "in", "us", "uk"}]
+    return ".".join(names[-keep:]), ".".join(part)
+
+
+def page_address() -> str:
+    """The address of the page in front; "" when it does not tell one (a private window, no browser)."""
+    try:
+        return str(MAC.place_now().get("url") or "") if front_browser() else ""
+    except Exception:
+        return ""
+
+
+def same_site(url: str, title: str, address: str = "") -> bool:
+    """Is the tab with this title (and this address) on the site this address belongs to? ("Inbox (9) - … - Gmail") Most sites do not
+    say their name in the title: "open my repositories", right after "open GitHub", opened a second tab (2026-12-29)."""
+    if address.startswith("http"):
+        (site, part), (other, own) = site_host(url), site_host(address)
+        return site == other and (part == own or not {part, own} & _ITS_OWN and (site != "google.com"))
     t = page_title(title).lower()
     if (site := site_of(url)) and site == site_of(t):
         return True
@@ -3365,7 +3490,37 @@ def tab_for(url: str, app: str | None, run: Run, here: bool):
         if window.app != app:
             return None
     title = page_title(window.title).lower()
-    return window if (title in BLANK_TABS or here or same_site(url, title)) else None
+    return window if (title in BLANK_TABS or here or same_site(url, title, page_address())) else None
+
+
+def opened_last(url: str = "", app: str | None = None) -> dict[str, Any]:
+    """The address blackbird opened last, in this process or the other: "that tab" is its tab. With url: remember it."""
+    path = LIVE_DIR / "opened.json"
+    try:
+        if url:
+            path.parent.mkdir(exist_ok=True)
+            path.with_suffix(".new").write_text(json.dumps({"url": url, "app": app or "", "at": time.time()}))
+            path.with_suffix(".new").replace(path)
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def where_note() -> str:
+    """For Claude: where the page in front is, and which tab "that tab" is when another window lies over it."""
+    window = D.target()
+    if window is None:
+        return ""
+    note, last = "", opened_last()
+    if front_browser():
+        if (url := page_address()).startswith("http"):
+            note = f"(The page in front is at {url[:200]}. Its tabs are the radio buttons in the list, the checked one is in front.)\n"
+    elif last and time.time() - float(last.get("at") or 0) < 3600:
+        tab = next((w for w in D.windows.windows() if w.app == last.get("app")), None)
+        if tab is not None:
+            note = (f"(Not in front now, but the tab you opened for them last, {time.time() - last['at']:.0f} s ago: {str(last['url'])[:160]}, in {tab.app}, whose window shows {page_title(tab.title)[:80]!r}. "
+                    f"\"That tab\", \"there\" and what can only be on that page mean it: begin with \"open {tab.app}\", and nothing is opened anew.)\n")
+    return note
 
 
 RECENT = {"site": None, "browser": None, "at": 0.0}
@@ -3381,13 +3536,61 @@ def front_browser() -> str | None:
 CLICKED = {"at": -1e9}  # when the last step was a click (it may have been another call's)
 
 
+_SEARCH_FIELD = re.compile(r"\b(?:search|find|look(?:ing)? for|filter)\b", re.I)
+_ADDRESS_FIELD = re.compile(r"\baddress\b|smart search|search or (?:enter|type)|\burl\b", re.I)
+
+
+def own_search_field() -> Spot | None:
+    """The field of the page in front in which this site is searched."""
+    found = [e for e in D.snapshot(timeout_s=1.0).elements if e.visible and e.enabled and e.role in {"textbox", "combobox"} and e.box[2] >= 60
+             and _SEARCH_FIELD.search(e.name or "") and not _ADDRESS_FIELD.search(e.name or "")]
+    best = max(found, key=lambda e: (e.box[2] >= 150, -e.box[1]), default=None)
+    return None if best is None else Spot(*best.center, best.name, best.role, tuple(best.box))
+
+
+def _search_in(field: Spot, words: str) -> None:
+    _click(field.name).run(field)
+    _until(lambda: MAC.in_text_field() is not False, 1.0)
+    D.actuator.press_keys(["cmd", "a"])
+    D.actuator.type_text(words)
+    D.actuator.press_keys(["enter"])
+
+
+def searched_here(step: Step, run: Run) -> bool:
+    """A search on a site blackbird has no address for. "Search for headphones in that tab" went to Google, in a new tab, with a shop in front (2026-12-29).
+    What this run has opened, or what they point at, is searched in its own field. Else, when the page has such a field, only somebody who
+    understands the words knows whether they mean this page or the whole web: LookupError, and Claude does it."""
+    if step.own_tab or run.new_tab or run.site or not front_browser():
+        return False
+    if opened := run.browser is not None:  # "open … and search for …": first its page has to be there
+        site = site_host(str(opened_last().get("url") or ""))[0]
+        _until(lambda: site_host(page_address())[0] == site, 5.0)
+    address = page_address()
+    if not address.startswith("http") or site_host(address)[0] == "google.com" or site_of(address) in SEARCH_URLS or page_title(getattr(D.target(), "title", "")).lower() in BLANK_TABS:
+        return False
+    field = own_search_field()
+    if field is None and (opened or step.pointed):
+        _until(lambda: own_search_field() is not None, 3.0 if opened else 0.8)
+        field = own_search_field()
+    if field is not None and (opened or step.pointed):
+        _search_in(field, str(step.data))
+        return True
+    if field is None and not step.pointed:
+        return False
+    raise LookupError(f"nothing is searched yet: this page ({site_host(address)[0]}) " + (f"has a search of its own ({field.name[:40]!r}). Click it, type the words, press enter; or \"google ...\" when they mean the whole web"
+                                                                                         if field is not None else "shows no search field: it may be behind an icon"))
+
+
 def run_step(step: Step, run: Run, more: bool, spot: Spot | None = None) -> None:
     """Do one step. Addresses open in the browser this run opened, else the one in front, else the
     default. When more follows, wait for an opened app to come to the front, and for a page's title."""
     D.last_input_t = time.time()
     if step.kind == "search":  # "search X": on the site this run opened, else the one in front
+        if not DRY and searched_here(step, run):
+            RECENT.update(site=None, at=time.monotonic())
+            return
         window = D.target()
-        in_front = site_of(window.title) if window is not None and window.app.lower() in BROWSER_APPS \
+        in_front = (site_of(window.title) or site_of(page_address())) if window is not None and window.app.lower() in BROWSER_APPS \
             else None
         age = time.monotonic() - RECENT["at"]
         recent = RECENT["site"] if front_browser() == RECENT["browser"] else None
@@ -3417,6 +3620,8 @@ def run_step(step: Step, run: Run, more: bool, spot: Spot | None = None) -> None
         run.browser, run.new_tab = app, False
         run.site = site_of(step.data)
         RECENT.update(site=run.site, browser=app, at=time.monotonic())
+        if not DRY:
+            opened_last(str(step.data), app)
         if run.site == "excalidraw":  # the tool server draws into it, and has a RECENT of its own
             LIVE_DIR.mkdir(exist_ok=True)
             (LIVE_DIR / "page.at").write_text(repr(time.time()))
@@ -4073,6 +4278,39 @@ def _look_line(n: int, e) -> str:
     return line + (f" ({', '.join(flags)})" if flags else "")
 
 
+def _beside_what(e, named) -> str:
+    """Where a control without a name is: ' (no name, an icon right of "Search")'."""
+    x, y, w, h = e.box
+    row = [n for n in named if n is not e and abs(n.box[1] + n.box[3] / 2 - y - h / 2) <= max(12, h / 2) and not _inside(e.box, n.box)]
+    left = max((n for n in row if n.box[0] + n.box[2] <= x + 2), key=lambda n: n.box[0] + n.box[2], default=None)
+    right = min((n for n in row if n.box[0] >= x + w - 2), key=lambda n: n.box[0], default=None)
+    beside = [f'{side} "{" ".join(n.name.split())[:30]}"' for side, n in (("right of", left), ("left of", right)) if n is not None]
+    return f" (no name{', an icon' if max(w, h) <= 80 else ''}{' ' + ', '.join(beside) if beside else ''})"
+
+
+def nameless(ids: dict[int, tuple[str, str, tuple]] | None = None) -> dict[int, tuple]:
+    """The controls Claude was told of that have no name: number -> where."""
+    return {n: box for n, (role, name, box) in (known_look() if ids is None else ids).items() if not name and role in CONTROL_ROLES and box and 4 <= min(box[2:]) and max(box[2:]) <= 400}
+
+
+def number_icons(image, factor: float, origin, scale: float) -> int:
+    """Write its number beside each control without a name, so that "the gear" can be clicked by "#12"."""
+    from PIL import ImageDraw
+    draw, done = ImageDraw.Draw(image), 0
+    for n, (x, y, w, h) in list(nameless().items())[:60]:
+        left, top, right, bottom = ((v * scale - o) * factor for v, o in ((x, origin[0]), (y, origin[1]), (x + w, origin[0]), (y + h, origin[1])))
+        if right < 0 or bottom < 0 or left > image.width or top > image.height:
+            continue
+        draw.rectangle((left, top, right, bottom), outline=(255, 0, 90), width=1)
+        words, size = f"#{n}", 11
+        wide = draw.textlength(words, font_size=size) + 4
+        at = (min(max(0, left), image.width - wide), bottom + 1 if bottom + size + 3 < image.height else max(0, top - size - 4))  # under it: the icon itself stays free
+        draw.rectangle((at[0], at[1], at[0] + wide, at[1] + size + 2), fill=(255, 0, 90))
+        draw.text((at[0] + 2, at[1]), words, fill=(255, 255, 255), font_size=size)
+        done += 1
+    return done
+
+
 def _look(snap, limit: int = 200) -> tuple[str, dict[int, Any]]:
     """The look listing of a snapshot, and its ids."""
     ids: dict[int, Any] = {}
@@ -4080,6 +4318,7 @@ def _look(snap, limit: int = 200) -> tuple[str, dict[int, Any]]:
     if snap.note:
         lines.append(f"({snap.note})")
     shown, control = 0, None  # control: the last control listed, which may hold the next texts
+    named = [e for e in snap.elements if e.visible and e.name and e.box]
     for e in snap.elements:
         if not e.visible or not (e.name or e.value or e.role in CONTROL_ROLES):
             continue
@@ -4089,7 +4328,7 @@ def _look(snap, limit: int = 200) -> tuple[str, dict[int, Any]]:
         if e.role != "text":
             control = e
         ids[e.id] = e
-        lines.append(_look_line(e.id, e))
+        lines.append(_look_line(e.id, e) + ("" if e.name or e.value or e.role == "text" else _beside_what(e, named)))
         shown += 1
         if shown >= limit:
             lines.append("… more not shown")
@@ -5075,13 +5314,15 @@ def serve() -> None:
         with desk:
             return fn(*args)
 
-    def shoot(max_side: int):
+    def shoot(max_side: int, icons: bool = False):
         D.focus_target()
         t0 = time.monotonic()
         live = live_shot(max_side)  # the screen watcher's newest frame: no capture needed
         if live is not None:
             image, factor, origin, scale = live
             D.last_shot, SHOT_AT["at"] = (factor, origin, scale), time.time()
+            if icons:
+                number_icons(image, factor, origin, scale)
             buffer = io.BytesIO()
             image.save(buffer, "JPEG", quality=85)
             data, mime = base64.b64encode(buffer.getvalue()).decode(), "image/jpeg"
@@ -5089,6 +5330,8 @@ def serve() -> None:
             shot = D.runtime.screen.capture(None)
             image, factor = downscale(shot.image, max_side)
             D.last_shot, SHOT_AT["at"] = (factor, shot.origin, shot.scale), time.time()
+            if icons:
+                number_icons(image, factor, shot.origin, shot.scale)
             data, mime = png_base64(image), "image/png"
         return image, data, mime, round((time.monotonic() - t0) * 1000), live is not None
 
@@ -5114,15 +5357,19 @@ def serve() -> None:
         if "stopped" not in str(result.get("error", "")) and (words := said_meanwhile(HOLD_FILE)):
             result["the_person_says"] = words  # (the turn goes on: it is about the next steps)
             result.pop("turn_over", None)
+        lost = not result.get("ok") and re.search(r"could not find|is not on screen|no longer on screen|there (?:is no|are \d+) button", str(result.get("error", "")))
+        if lost and "controls" not in result:  # what cannot be found by its name can be seen: a turn less
+            result["controls"] = await anyio.to_thread.run_sync(locked, look_text)
+        picture, icons = picture or bool(lost), bool(lost) or not steps
         said = json.dumps(result, ensure_ascii=False)
         if not picture or result.get("turn_over") or result.get("needs_ok") or "stopped" in str(result.get("error", "")):
             return said
 
         def take():
             time.sleep(0.2)  # what moves comes to rest
-            return shoot(1024)  # the size of every picture, and of the places the pen tells (2026-12-24: 896 here, and a clock's hands began beside it)
+            return shoot(1024, icons)  # the size of every picture, and of the places the pen tells (2026-12-24: 896 here, and a clock's hands began beside it)
         image, data, mime, _, _ = await anyio.to_thread.run_sync(locked, take)
-        return [TextContent(type="text", text=said), TextContent(type="text", text=f"The screen now, {image.width}x{image.height} (click at X,Y uses these pixels):"),
+        return [TextContent(type="text", text=said), TextContent(type="text", text=f"The screen now, {image.width}x{image.height} (click at X,Y uses these pixels{'; controls without a name have their #number beside them' if icons else ''}):"),
                 ImageContent(type="image", data=data, mimeType=mime)]
 
     @server.tool(name="blender", description=BLENDER_DOC)
@@ -5207,7 +5454,7 @@ def serve() -> None:
     async def screenshot() -> list[TextContent | ImageContent]:
         """Picture of the screen, for when images or layout matter. Slower than look. Not after blender: its answer names every step that failed, and the person sees the rest."""
         # always 1024: Haiku took one of 800, and all that was drawn after it at the places the pen tells lay beside the clock (2026-12-24)
-        image, data, mime, ms, live = await anyio.to_thread.run_sync(locked, shoot, 1024)
+        image, data, mime, ms, live = await anyio.to_thread.run_sync(locked, shoot, 1024, True)
         note = {"width": image.width, "height": image.height, "front": front_text(), "ms": ms,
                 "from": "screen watcher" if live else "capture",
                 "click": "act(['click at X,Y']) with this picture's pixel coordinates"}
@@ -5333,11 +5580,30 @@ def needs_seeing(request: str) -> bool:
     return bool(_MARKING.search(request) or _MAYBE_MARKING.search(request)) or LAST["pen"] and time.monotonic() - LAST["at"] < 60 and len(request.split()) <= 12
 
 
+_PRESSES = re.compile(r"\b(?:click|tap|press|hit|select|choose|open|show|find|play|turn|switch|toggle|close|like|use|push|touch)\b", re.I)
+
+
+def needs_an_eye(request: str) -> bool:
+    """Do they mean a control that says nothing about itself? Then a picture with the numbers of the nameless ones goes along (a turn less)."""
+    known = known_look()
+    if request.startswith(PIECE) or not known or not nameless(known) and sum(role in CONTROL_ROLES for role, _, _ in known.values()) >= 4:
+        return False
+    if re.search(r"\b(?:icons?|symbols?|logos?)\b", request, re.I) or any(icon_called(piece) is not None for piece in re.split(r"\b(?:click|tap|press|hit|open|push)(?: on)?\b|\band\b|,", request) if piece.strip()):
+        return True
+    mute, all_of_them = len(nameless(known)), sum(role in CONTROL_ROLES and role != "textbox" for role, _, _ in known.values())
+    mostly = mute >= 4 and mute * 2 >= all_of_them  # a window full of icons: nearly everything in it can only be seen
+    if not mostly and not _PRESSES.search(request) or len(request.split()) > 14:
+        return False
+    want = set(plain_words(re.sub(_PRESSES, " ", request))) - _NO_NAME - {"it", "that", "this", "there", "please", "now", "my", "me", "one"}
+    told = set(plain_words(" ".join(name for _, name, _ in known.values())))
+    return (bool(want) or mostly) and not want & told
+
+
 def picture_type(picture: str) -> str:
     return "image/webp" if picture.startswith("UklGR") else "image/jpeg"
 
 
-def screen_picture(max_side: int = 1024) -> str | None:
+def screen_picture(max_side: int = 1024, icons: bool = False) -> str | None:
     """The whole screen in base64 as WebP (5 ms to make, a third of the size of a JPEG, and Claude reads small text in it as well, 279 of 288 words. Every 10 KB cost 0.15 s over a slow line, measured 2026-12-24), in the size whose places the pen understands."""
     if (live := live_shot(max_side)) is None:
         return None
@@ -5345,6 +5611,8 @@ def screen_picture(max_side: int = 1024) -> str | None:
         (LIVE_DIR / "sent-shot.json").write_text(json.dumps({"at": time.time(), "shot": live[1:]}))  # act counts places in the newest picture Haiku has
     except OSError:
         return None
+    if icons:
+        number_icons(*live)
     buffer = io.BytesIO()
     live[0].save(buffer, "WEBP", quality=60, method=2)
     return base64.b64encode(buffer.getvalue()).decode()
@@ -5412,6 +5680,7 @@ class Haiku:
     silent_at = -1e9   # when it last was, with no answer since: then the next request is not waited for as long
     MODEL, NAME, TAG = "claude-haiku-5-5", "Haiku", ""
     STAND_IN = False   # another session takes over when this one fails: say nothing, only trace["gave_up"]
+    STEPS_DOWN = False  # ... only when this model may not be used now (your plan's limit, too busy)
 
     def __init__(self) -> None:
         self.proc: subprocess.Popen | None = None
@@ -5781,7 +6050,8 @@ class Haiku:
             t = max(0.0, at - t0)
             kind = event.get("type")
             stamp = f"  \033[2m{t:5.1f}s\033[0m  🧠{self.TAG}"
-            if self.STAND_IN and kind == "system" and event.get("subtype") == "api_retry" and not self.interrupted:
+            if (self.STAND_IN or self.STEPS_DOWN and _NOT_NOW.search(f"{event.get('error_status')} {event.get('error')}")) \
+                    and kind == "system" and event.get("subtype") == "api_retry" and not self.interrupted:
                 self._kill()  # Claude Code would wait and try again, for minutes when the service is busy
                 trace["ok"], trace["gave_up"] = False, "Claude is busy"
                 break
@@ -5868,7 +6138,7 @@ class Haiku:
                     if not self.warming:
                         out(f"{stamp} ⏹ stopped")
                 elif over_at or self.warming:
-                    if self.STAND_IN and event.get("is_error") and event.get("subtype") != "error_during_execution":
+                    if (self.STAND_IN or self.STEPS_DOWN and _NOT_NOW.search(str(event.get("result")))) and event.get("is_error") and event.get("subtype") != "error_during_execution":
                         trace["ok"], trace["gave_up"] = False, str(event.get("result") or "an error")  # not just ended by you
                 elif re.search(r"authenticat|oauth|not logged in|log ?in again|\b401\b",
                                f"{event.get('result')} {trace.get('reply') or ''}", re.I):
@@ -5880,7 +6150,7 @@ class Haiku:
                     self.told_signed_out = True
                 elif event.get("is_error"):
                     trace["ok"] = False
-                    if self.STAND_IN:
+                    if self.STAND_IN or self.STEPS_DOWN and _NOT_NOW.search(str(event.get("result"))):
                         trace["gave_up"] = str(event.get("result") or "an error")
                     else:
                         out(f"  {self.NAME} error: {event.get('result')}")
@@ -5934,6 +6204,18 @@ class Haiku:
         """"Start over": a new conversation."""
         self.end()
         threading.Thread(target=self.warm, daemon=True).start()
+
+
+_NOT_NOW = re.compile(r"\blimit\b|quota|credit|billing|overloaded|\b(?:404|429|529)\b|not (?:available|supported|found)|no access|may not (?:exist|have access)", re.I)
+
+
+class Sonnet(Haiku):
+    """The session for nearly everything. Measured 2026-12-29 with 31 requests as people say them ("the cheapest one", "I can't hear it", "that's not
+    the one I wanted", "search for headphones and stop when you find sony"): Sonnet 5.6 did 31 as meant, twice, Haiku 5.5 26 of them, thinking longer 25.
+    Its first act comes after 1.3 s, Haiku's after 1.2 s. It uses more of your plan's limit: when that is reached, Haiku takes its place for a while."""
+
+    MODEL, NAME = "claude-sonnet-5-6", "Sonnet"
+    STEPS_DOWN = True
 
 
 class Opus(Haiku):
@@ -6072,7 +6354,8 @@ def asks_you(reply: str | None) -> bool:
 
 
 class Minds:
-    """Haiku for nearly everything, Opus for building in Blender and for code. To the rest of blackbird they are one session.
+    """Sonnet for nearly everything (or Haiku: the setting "smart", and when your plan's limit for Sonnet is reached), Opus for building in Blender and for
+    code. To the rest of blackbird they are one session. "haiku" is the one for nearly everything here, whichever model that is.
 
     Which one gets a request is decided by its words and the window in front, in under a millisecond: asking
     a model would cost more than Haiku's whole answer (~1.2 s), and one session that changes its model
@@ -6083,8 +6366,11 @@ class Minds:
     ANSWER = 30.0   # what you say this soon after a question answers it
     IDLE = 900.0    # Opus' session is closed when Blender is gone and nothing was asked for this long
 
+    DOWN = 1800.0   # Sonnet may not be used now: Haiku does its work for this long, then it is tried again
+
     def __init__(self) -> None:
-        self.haiku, self.opus = Haiku(), Opus()
+        self.haiku, self.opus = Sonnet() if self.wanted() else Haiku(), Opus()
+        self.down_until = 0.0
         self.now: Haiku = self.haiku  # whose turn it is, or was last
         self.ended = -1e9  # when that turn ended
         self.trace: dict[str, Any] = {}
@@ -6092,9 +6378,40 @@ class Minds:
         self.stop_asked = 0.0
         self.log: deque[tuple[int, Haiku, str]] = deque(maxlen=6)  # what each did, for the other to know
         self.count = 0
-        self.told = {"Haiku": 0, "Opus": 0}
+        self.told = {"Haiku": 0, "Sonnet": 0, "Opus": 0}
         self.waking = threading.Lock()
         self.tidy: threading.Thread | None = None
+
+    @staticmethod
+    def wanted() -> bool:
+        """Sonnet? Else Haiku, which uses less of your plan's limit."""
+        return bool(WINDOW.settings()["smart"])
+
+    def think_with(self, smart: bool) -> None:
+        """Another model for nearly everything, from the next request on. It is told what was before."""
+        kind = Sonnet if smart and time.monotonic() >= self.down_until else Haiku
+        if type(self.haiku) is kind:
+            return
+        old, new = self.haiku, kind()
+        new.past.extend(old.past)
+        new.last_asked = old.last_asked
+        self.told[new.NAME] = self.told[old.NAME]
+        self.log = deque(((n, new if by is old else by, line) for n, by, line in self.log), maxlen=self.log.maxlen)
+        if self.now is old:
+            self.now = new
+        self.haiku = new
+        old.drop_prefetch()
+        old.end()
+
+    def _step_down(self, why: str) -> None:
+        self.down_until = time.monotonic() + (self.DOWN if re.search(r"\blimit|quota|credit|billing|access|available|exist|40\d", why, re.I) else 120.0)
+        self.think_with(False)
+
+    def _step_up(self) -> None:
+        """Sonnet's time to be tried again has come."""
+        if self.down_until and time.monotonic() >= self.down_until and self.wanted() and not self.haiku.lock.locked():
+            self.down_until = 0.0
+            self.think_with(True)
 
     # which one
 
@@ -6168,6 +6485,7 @@ class Minds:
         out = out or (lambda line: print(line, flush=True))
         request = request or text.rsplit("\n", 1)[-1]
         began = time.monotonic()
+        self._step_up()
         mind = self.route(request)
         (self.haiku if mind is self.opus else self.opus).drop_prefetch()
         self.now = mind
@@ -6175,22 +6493,29 @@ class Minds:
             self._keep_tidy()
         make = text if callable(text) else lambda: text
         trace = self._turn(mind, lambda: self.news(mind) + make(), out, request)
-        if trace.get("gave_up") and not trace.get("stopped"):
+        while trace.get("gave_up") and not trace.get("stopped"):  # Opus, then Sonnet, then Haiku, which never gives up
             why = " ".join(str(trace["gave_up"]).split())[:90]
-            self._rest(why)
+            by = mind.NAME
+            if mind is self.opus:
+                self._rest(why)
+            else:
+                if mind.past and mind.past[-1].startswith(repr(request[:120])):
+                    mind.past.pop()  # it got nothing done: Haiku need not hear of it
+                self._step_down(why)
+            mind = self.haiku
             if self.stop_asked > began:
                 out("  ⏹ stopped")
                 trace["stopped"] = True
-            else:
-                out(f"  ↪ Opus cannot do it now ({why}); Haiku does")
-                note = self.news(self.haiku)
-                if trace["steps"] or trace["first_action"] is not None:
-                    note += ("(Another session began this and broke off"
-                             + (": " + "; ".join(trace["steps"]) if trace["steps"] else "")
-                             + ". Do only what is left: change what is there, do not start over.)\n")
-                self.now, took = self.haiku, trace["seconds"]
-                trace = self._turn(self.haiku, lambda: note + make(), out, request)
-                trace["seconds"] += took
+                break
+            out(f"  ↪ {by} cannot do it now ({why}); {mind.NAME} does")
+            note = self.news(mind)
+            if trace["steps"] or trace["first_action"] is not None:
+                note += ("(Another session began this and broke off"
+                         + (": " + "; ".join(trace["steps"]) if trace["steps"] else "")
+                         + ". Do only what is left: change what is there, do not start over.)\n")
+            self.now, took = mind, trace["seconds"]
+            trace = self._turn(mind, lambda: note + make(), out, request)
+            trace["seconds"] += took
         self.trace, self.ended = trace, time.monotonic()
         if self.now is self.opus and not trace.get("left") and not trace.get("stopped"):
             BLENDER.left_at = -1e9
@@ -6231,7 +6556,11 @@ class Minds:
         return self.now.untold()
 
     def warm(self, prime: bool = False) -> dict[str, Any]:
-        return self.haiku.warm(prime)
+        trace = self.haiku.warm(prime)
+        if trace.get("gave_up"):  # known before you ask for anything
+            self._step_down(str(trace["gave_up"]))
+            trace = self.haiku.warm(prime)
+        return trace
 
     def stop(self) -> None:
         self.haiku.stop()
@@ -6527,7 +6856,7 @@ def haikutest() -> int:
                 if ask != request:
                     fast_note += f"(The person asked: {request!r}. Do the rest.)\n"
             else:
-                out(f"  ⚡ {error}; asking Haiku")
+                out(f"  ⚡ {error}; asking Claude")
         fast_s = time.monotonic() - t_task
         if steps and not rest and fast_note:
             trace = {"first_action": None, "tools": 0, "tool_s": 0.0, "act_ms": 0, "reply": "", "result": {},
@@ -7418,6 +7747,43 @@ _END_IT = (r"(?:(?:can|could|will|would) you |you (?:can|may) |I (?:just )?(?:wa
            r"(?:(?:stop|end|quit) (?:the |my |your )?(?:typing|dictating|writing|dictation)|finish (?:the |my )?(?:typing|dictating|dictation)(?! (?:it|for me)\b))"  # ("finish writing it" is a task)
            r"(?: (?:now|please|mode|it|for me|what I(?:['’]?m)? say(?:ing)?))*")
 _ENDS_IT = re.compile(_END_IT, re.I)
+_THATS_ALL = (r"(?:(?:okay|ok|alright|all right)[\s,.!]+)+(?:(?:and|now|so)[\s,]+)?(?:that['’]?s (?:it|all|enough)|that (?:is|will be|would be) (?:it|all|enough)|(?:that['’]?s )?enough|stop|(?:i['’]?m |we['’]?re )?(?:done|finished))"
+              r"(?:[\s,]+(?:now|for now|there|here|typing|writing|searching|it|please|thanks|thank you))*")
+_CLEAR_END = re.compile(rf"[\s,.;!?]+{_THATS_ALL}[\s.!]*$", re.I)
+_AND_STOP = re.compile(r"[\s,.;]+(?:(?:and|then)\s+)+stop(?: there| here| it| searching| then)?[\s.!]*$", re.I)
+
+
+def says_its_over(sentence: str) -> bool:
+    """ "Okay, that's enough.", "Blackbird, stop typing.": the text you dictate ends here. "That's it." alone may be a part of it."""
+    said = WAKE.sub("", sentence.strip()).strip(" ,.;!?") if WAKE.match(sentence.strip()) else sentence.strip(" ,.;!?")
+    return bool(re.fullmatch(_THATS_ALL, said, re.I) or re.fullmatch(r"(?:that['’]?s )?enough (?:typing|writing|dictating|dictation)(?: (?:now|for now|please|thanks))*", said, re.I) or _ENDS_IT.fullmatch(said))
+
+
+def without_its_end(text: str) -> str:
+    """ "search for the weather in Delhi, okay stop" -> "search for the weather in Delhi"."""
+    if (m := _CLEAR_END.search(text) or _STOP_DICTATION.search(text) or not re.match(r"\W*(?:type|write|dictate|enter)\b", text, re.I) and _AND_STOP.search(text)) and len(text[:m.start()].split()) > 1:
+        return text[:m.start()].rstrip(" ,;")
+    return text
+
+
+# About the typing itself: rather said to blackbird than dictated. Claude, who sees the text, decides.
+_ABOUT_TYPING = re.compile(r"(?:(?:no|hey|wait|oh|but|okay|ok|sorry|stop|blackbird)[\s,.!]+)*(?:why (?:did|are|do|would) you (?:type|typing|write|writing)\b.*|(?:don['’]?t|do not) (?:type|write) (?:this|that|it|everything|anything|what)\b.*|"
+                           r"I (?:didn['’]?t|did not) (?:say|mean|ask (?:you )?(?:to|for)|want (?:you )?to (?:type|write)) (?:that|this|it|type|write)\b.*|that['’]?s not what I (?:said|meant)\b.*|you (?:typed|wrote|misheard|heard)\b.*\b(?:wrong|twice|too much|again|that|me)|"
+                           r"(?:wait|no|stop)(?:[\s,.!]+(?:wait|no|stop))+|that (?:word|line|sentence|part) (?:is|was) (?:wrong|not right)\b.*|(?:not (?:that|this)[\s,]+)?I (?:said|meant)\b.{1,40}\bnot\b.{1,40})[\s.!?]*", re.I)
+_LAST_BIT = re.compile(r"(?:delete|clear|erase|remove|undo|take (?:back|out|away)) (?:the |my )?last (?:word|line|sentence|part|bit)", re.I)
+_ASSISTANT = re.compile(r"\b(?:claude|chat ?gpt|codex|cursor|gemini|copilot|perplexity|grok|deepseek|terminal|visual studio code|xcode)\b", re.I)
+
+
+def about_typing(sentence: str) -> bool:
+    return bool(_ABOUT_TYPING.fullmatch(sentence.strip())) and len(sentence.split()) <= 14
+
+
+def typing_note(ask: str) -> str:
+    """For Claude: what stands in the field from the dictation this may be about."""
+    if not about_typing(ask) or not TYPED["text"] or time.monotonic() - TYPED["at"] > 90:
+        return ""
+    return (f"(They are dictating into {TYPED['app'] or 'the field in front'}, and this has been typed so far: {TYPED['text'][-600:]!r}. Then they said {ask!r}. Were they speaking to you about the typing? Then put the text right "
+            "(select last \"...\", then type or press backspace) or stop, with last=true and without a word. Or is it one more sentence for whoever the text is for? Then type it, exactly so, after a blank.)\n")
 _NEW_LINE = re.compile(r"(?:new|next) (?:line|paragraph)", re.I)
 _STOP_DICTATION = re.compile(rf"(?:^|[.!?,;]\s*|\b(?:and|then|now|okay|ok|please)[\s,]+){_END_IT}\W*$", re.I)
 
@@ -7635,9 +8001,13 @@ def leaves_typing(sentence: str, empty: bool = False, then: bool = False, listed
     may well be instructions for somebody ("Make it smooth and functional.", to Claude). empty: "type" was all so far. listed: a name
     to type is one of several things to do ("open YouTube and type Gotham Chess in it" … "and then open my mail and …").
     dictated: "type what I say": also "write the report for Monday" is text then."""
+    if says_its_over(sentence) or about_typing(sentence) or _LAST_BIT.fullmatch(bare_command(WAKE.sub("", sentence.strip()))):
+        return True
     clause = _clause(sentence)
     if not clause:
         return False
+    if re.match(r"(?:(?:okay|ok|alright|and)[\s,]+)*now[\s,]+(?:search|google|look up)\b", sentence.strip(), re.I) and len(clause.split()) <= 12 and plan(clause) and not _ASSISTANT.search(" ".join(in_front())):
+        return True  # (to an assistant "Now search for flights to Goa." is what you want of it)
     if (then_do := after_a_no(sentence)) and _UNDO.match(then_do) and leaves_typing(then_do, empty, then):
         return True
     if (m := _ENDS_IT.match(clause)) and (m.end() == len(clause) or re.match(r"[\s,]*(?:and|then)\b", rest := clause[m.end():], re.I) and plan(_clause(rest))):
@@ -7746,7 +8116,7 @@ def spoken_parts(text: str, going_on: bool = False, mode: str = "") -> list[Part
                 continue
             if fixed_request(clause) == "stop":
                 parts.append(Part("stop", clause, a, b))
-            elif _ENDS_IT.fullmatch(clause):
+            elif _ENDS_IT.fullmatch(clause) or parts and parts[-1].kind == "type" and says_its_over(text[a:b]):
                 over = parts[-1] if parts else None
             elif m := _DICTATION.match(text[a:]) or _DICTATION.match(text[a:end]):  # "Type what I say." and after it what you say
                 mode = "send" if re.search(r"\b(?:send|submit)\b", m.group(), re.I) else "text"
@@ -7835,6 +8205,7 @@ def typed_words(said: str, going_on: bool = False) -> tuple[str, str]:
             text = text[:m.start()]
             then = "send?" if what == "send" and (_OR_TEXT.search(re.split(r"[.!?]\s", text)[-1]) or _TELLS_IT.search(text)) else what
     text = _AND_THEN.sub("", text) or text  # "hello and then ..."
+    text = _CLEAR_END.sub("", text) or text  # "hello, okay that's it"
     text = re.sub(r"(\b(?:a|an|the|this|that|my|our|your|which|what|no|of|and|use)\s+)?\bhash ?tags?\s+(?=\w)",
                   lambda m: m.group() if m.group(1) else "#", text, flags=re.I)  # "the hashtag is trending" stays a word
     if text.endswith(".") and not text.endswith("..") and not re.search(r"[.!?]\s", text):
@@ -10094,7 +10465,11 @@ class Live:
             text = fix_heard(text)
             bare = bare_command(text).lower()
             if self.taking is not None:
-                if not (goes_on_typing(text, self.dictating()) or bare in _FILLER or _HESITATES.fullmatch(text) or answering and not re.match(r"(?:send|submit)\b", bare)):
+                if says_its_over(text):
+                    self.taking = None
+                    self.printer.line("  ⌨️ done typing")
+                    return
+                if not (goes_on_typing(text, self.dictating()) or about_typing(text) or bare in _FILLER or _HESITATES.fullmatch(text) or answering and not re.match(r"(?:send|submit)\b", bare)):
                     self.taking = None  # you want something else now
             if _HANG_UP.fullmatch(bare) and self.voice is not None and not self.expects_answer() and not in_a_call():
                 self.standing = None
@@ -10713,7 +11088,7 @@ def live_main(handle, haiku: "Minds", notify_to: dict[str, Any] | None = None) -
         notify_to["line"] = printer.line
         Watches.log = staticmethod(printer.only_log)
         notify_to["say"] = lambda message: None if live.busy() else voice.say(message)
-    print("blackbird live · talk or type · ⚡ instant commands, 🧠 Haiku 5.5 for the rest, Opus 5.6 for Blender")
+    print("blackbird live · talk or type · ⚡ instant commands, 🧠 Sonnet 5.6 for the rest, Opus 5.6 for Blender")
     print('  say "stop" (or press ctrl-c) to stop what runs · "start over" for a fresh Haiku · '
           "ctrl-c when idle or 'exit' to quit")
     try:
@@ -10969,6 +11344,7 @@ def main() -> None:
                      "place they mean, with line breaks where it has lines. It is about what that text is about: its subject and the product or person in it. A game or page they had open before has "
                      "nothing to do with it. A poem or a list is a paragraph of its own: when text stands there already, your text begins with an empty line, then come its own words at once. "
                      "Do not write it in your answer.)\n")
+        note += (where_note() if may_control() else "") + typing_note(ask) if not DRY else ""
         note += BLENDER.scene(request or ask)
         if (window := D.target()) is not None and window.app == "Blender" and "Blender" in note:
             return note  # its window has nothing to read (that took 0.6 s); its things are listed
@@ -10982,6 +11358,9 @@ def main() -> None:
             elif needs_seeing(ask) and (picture := screen_picture()):
                 note = WithPicture.of(note + "(With this comes a picture of the whole screen as it is now. Look where they are in it: the places for act's pen commands, like at 340,120, are pixels of this "
                                       "picture. No screenshot is needed. A label for somebody goes just above their head.)\n", picture)
+            elif needs_an_eye(ask) and (picture := screen_picture(1280, icons=True)):
+                note = WithPicture.of(note + "(With this comes a picture of the screen: what they mean may be an icon without a name. Those have their number beside them, in red: \"click #12\". "
+                                      "For anything else you see, \"click at X,Y\" in pixels of this picture.)\n", picture)
         return note
 
     def remember(pen: bool, reply: str | None = None) -> None:
@@ -11038,7 +11417,7 @@ def main() -> None:
                     return None
                 settle_after_fast(before, at_least=0.8 if steps[-1].kind in ("click", "video") else 0.3)
             else:
-                out(f"  ⚡ {error}; asking Haiku")
+                out(f"  ⚡ {error}; asking Claude")
         if DRY:
             out(f"  🧠 would ask {haiku.route(ask).NAME}")
             return None
@@ -11093,7 +11472,7 @@ def main() -> None:
         if not DRY and not STAY:
             D.focus_home()
 
-    print("blackbird · ⚡ instant commands, 🧠 Haiku 5.5 for the rest, Opus 5.6 for Blender · type 'exit' to quit")
+    print("blackbird · ⚡ instant commands, 🧠 Sonnet 5.6 for the rest, Opus 5.6 for Blender · type 'exit' to quit")
     if ARGS:
         request = " ".join(ARGS)
         print(f"› {request}")

@@ -137,7 +137,7 @@ class Noticed:
                     found[float(last["t"])] = "again"
         if not record.get("ok", True) and not record.get("stopped"):
             found[began] = "failed"
-        elif took > SLOW and record.get("who") == "Haiku":
+        elif took > SLOW and record.get("who") in ("Haiku", "Sonnet"):
             times = self.slow.setdefault(self._key(record), [])
             times.append(began)
             if len(times) >= OFTEN:

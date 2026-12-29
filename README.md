@@ -5,24 +5,28 @@ OpenAI's Skydive (December 2026), and runs on Apple silicon Macs.
 
 - **⚡ Instant commands:** "open youtube", "new tab", "type hello", "scroll down", "close tab".
   They run straight through macOS in about 0.05 s, with no AI involved.
-- **🧠 Everything else** goes to Claude Haiku 5.5 through Claude Code, signed in with your Claude
-  plan (no API key). Haiku drives the Mac through blackbird's own tools (`act`, `look`, `screenshot`,
-  `watch`), served by this same file running as an MCP server.
+- **🧠 Everything else** goes to Claude Sonnet 5.6 through Claude Code, signed in with your Claude
+  plan (no API key). It drives the Mac through blackbird's own tools (`act`, `look`, `screenshot`,
+  `watch`), served by this same file running as an MCP server. When your plan's limit for Sonnet is reached, Haiku 5.5
+  takes over for a while. "Think harder" in the settings, switched off, uses Haiku always: it takes less of your plan.
+- **🧭 It knows what you mean:** "search for headphones in that tab" stays in that tab, "okay, that's enough" ends what you
+  dictate and isn't typed, "I can't hear it" turns the sound up. Buttons that are only an icon ("click the gear",
+  "save it to my favourites") are found by their looks: Claude gets a picture with a number beside each.
 - **🎨 Building in Blender, and code** go to Claude Opus 5.6, and nothing else does. In Blender it builds by
   hand: blackbird presses Blender's own keys and moves the mouse, adding shapes, cutting, extruding, rounding
   and colouring them, with no drawing script. Code goes into the editor in front, or a new file, in one go.
-  Small things in Blender ("make the hat green", "render it", "close this window") are Haiku's or instant.
+  Small things in Blender ("make the hat green", "render it", "close this window") are Sonnet's or instant.
   Opus has its own session, so nothing else gets slower. You don't choose: blackbird goes by your words and
-  the window in front. If Opus hangs or your plan's limit is reached, Haiku does it instead.
+  the window in front. If Opus hangs or your plan's limit is reached, Sonnet does it instead.
 - **👁 Screen watcher:** a Swift helper follows Accessibility events and a 4 fps ScreenCaptureKit
-  stream. Each request carries the screen to Haiku, so it can act in its first turn, and
+  stream. Each request carries the screen to Claude, so it can act in its first turn, and
   "tell me when …" watches run in the background.
 - **🎙 Voice:** [Cohere Transcribe 2 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) (Apache-2.0)
   runs on your Mac and reads each sentence the moment your voice stops, in about a tenth of a second. It is told the
   names on your screen, so it spells them as they stand there. OpenAI's Whisper (large-v3-turbo) steps in when it
   isn't installed or stops. Apple's on-device recognition shows the words
-  while you speak and gives a second opinion. Nothing you say leaves the Mac as sound; what Haiku has
-  to do goes to Claude as text. Tapping fn twice works in any app: once to talk, again to stop, or hold
+  while you speak and gives a second opinion. Nothing you say leaves the Mac as sound; what Claude has
+  to do goes to it as text. Tapping fn twice works in any app: once to talk, again to stop, or hold
   the second tap while you talk.
 - **🗣 Step by step:** you can talk in whole paragraphs. Each part starts about a second after you have said
   it, while you are still talking, and what you dictate appears as you speak.
@@ -42,7 +46,7 @@ OpenAI's Skydive (December 2026), and runs on Apple silicon Macs.
 
 | File | What it is |
 |---|---|
-| `blackbird.py` | Everything in Python: the command parser, desktop control, the Haiku and Opus sessions, the MCP server, voice, tests |
+| `blackbird.py` | Everything in Python: the command parser, desktop control, the Sonnet, Haiku and Opus sessions, the MCP server, voice, tests |
 | `blackbird-mac.py` | Desktops, windows, tabs, menus, system controls, dragging and drawing with the mouse |
 | `blackbird-hands.py` | Builds in Blender by hand: turns each step Opus writes into key presses and clicks, and checks that it worked |
 | `blackbird-blender.py` | Runs inside Blender: tells the hands where things are and whether a step worked; also does the ready movements |
@@ -146,7 +150,7 @@ Logs, live screen state and the built helpers stay on your Mac (see `.gitignore`
 
 ### What you can say
 
-These run at once, without a model. Anything else goes to Haiku, which can use the same commands.
+These run at once, without a model. Anything else goes to Claude, which can use the same commands.
 
 | | For example |
 |---|---|
@@ -182,8 +186,8 @@ What you drew can move: blackbird finds the arms, legs, head and wheels by itsel
 in, so they start in under 0.1 s without AI. "Stop" puts the figure back as it was drawn, "play" goes on.
 These movements, "stop", "play", looking from another side, "render" and "save" are the only things not done by hand.
 Everything else is built by Opus: the first shape comes after 1 to 2 seconds as a rule, a new part takes 2 to 6
-seconds, a whole new thing 15 to 45. Small changes (a colour, a size) are Haiku's and take 1 to 2.
-"Type" writes your words as you said them; "write a poem" or "write a letter" lets Haiku do the writing.
+seconds, a whole new thing 15 to 45. Small changes (a colour, a size) are Sonnet's and take 1 to 2.
+"Type" writes your words as you said them; "write a poem" or "write a letter" lets Claude do the writing.
 
 Quitting apps from a longer request, deleting, sending and emptying the trash still need your OK.
 
@@ -198,12 +202,12 @@ Things worth knowing when you talk:
 - **Dictate:** say "type …", then keep talking. The next sentences are typed too, until you give a
   command, ask something, or pause for 20 seconds.
 - **Dictate whole sentences:** say "type what I say". Every sentence after that is typed, questions too, except
-  a command it knows ("open Safari"). Nothing is sent until you say "send it". Say "stop typing" when
+  a command it knows ("open Safari"). Nothing is sent until you say "send it". Say "stop typing" or "okay, that's enough" when
   you are done, or pause for a minute.
 - **Pause mid-command:** "click on" … "Send" is one command. blackbird waits 8 seconds for the rest.
 - **How long it waits:** a command it knows goes about 0.35 s after your voice stops, a request for
-  Haiku after about 1 s, so you can take a breath in the middle.
-- **Misheard words:** Haiku gets both hearings when Cohere's model (or Whisper) and Apple differ, and goes by what is on
+  Claude after about 1 s, so you can take a breath in the middle.
+- **Misheard words:** Claude gets both hearings when Cohere's model (or Whisper) and Apple differ, and goes by what is on
   screen. It asks first if its guess would send, delete, buy or close something.
 - **Names:** put the ones it should know in `words.txt`, one per line. Names on the screen are known
   by themselves.
@@ -218,7 +222,7 @@ Things worth knowing when you talk:
 
 ```bash
 PY=~/.local/share/uv/tools/localdive/bin/python
-for t in watcher screen_rule talkkey speed minds mac in_the_way blender hands moves ears window bar steps pen dictation everyday; do $PY tests/test_$t.py & done; wait
+for t in watcher screen_rule talkkey speed minds mac in_the_way blender hands moves ears window bar steps pen dictation everyday context; do $PY tests/test_$t.py & done; wait
 ```
 
 `test_hands.py` opens a small Blender window of its own for about 10 seconds and builds in it with simulated keys;

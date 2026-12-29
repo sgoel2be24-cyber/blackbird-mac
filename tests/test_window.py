@@ -158,7 +158,7 @@ got = [e for e in talk.until(lambda e: e["kind"] == "end") if e["kind"] in ("beg
 check("a request begins and ends", [e["kind"] for e in got] == ["begin", "note", "end"] and got[0]["id"] == got[-1]["id"] == got[1]["turn"], got)
 talk.say(do="preview", n=7, text="open safari and tell me what is on the page")
 got = talk.until(lambda e: e["kind"] == "preview")[-1]
-check("before you send: what happens at once, and who does the rest", got["n"] == 7 and got["steps"] and got["rest"] and got["who"] == "Haiku", got)
+check("before you send: what happens at once, and who does the rest", got["n"] == 7 and got["steps"] and got["rest"] and got["who"] == "Sonnet", got)
 talk.say(do="preview", n=8, text="build a snowman in blender")
 got = talk.until(lambda e: e["kind"] == "preview")[-1]
 check("Blender is for Opus", got.get("who") == "Opus", got)

@@ -1,6 +1,6 @@
 #!/bin/zsh
 # blackbird: everyday commands run instantly on this Mac (⚡); anything else goes to
-# Haiku 5.5 through Claude Code on your Claude plan (🧠), which drives blackbird's own fast tools.
+# Sonnet 5.6 through Claude Code on your Claude plan (🧠), which drives blackbird's own fast tools.
 # Usage: blackbird                 -> type requests one per line
 #        blackbird "open gmail"    -> run that first, then keep going
 #        blackbird --dry-run       -> show what each request would do, without doing it

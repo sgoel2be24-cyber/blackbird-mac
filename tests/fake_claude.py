@@ -7,13 +7,15 @@ reply 0.2 s later), SULK (thinks it was stopped, until told otherwise), OVER (an
 ASKS (answers with a question), DRAWS (a blender script, written line by line).
 Started with an Opus model it writes "opus" before its lines in the log, and these words are for it alone (test_minds.py):
 OPUS-MUTE, OPUS-LIMIT (the plan's limit is reached), OPUS-DIES, OPUS-BUSY (Claude Code says it will try again),
-OPUS-HALF (hangs in the middle of a drawing), OPUS-THINKS (before it draws)."""
+OPUS-HALF (hangs in the middle of a drawing), OPUS-THINKS (before it draws). For a Sonnet alone: SONNET-LIMIT, SONNET-GONE (not in this plan),
+SONNET-BUSY, SONNET-ODD (another error)."""
 import json, os, queue, sys, threading, time
 from pathlib import Path
 
 log = Path(os.environ["FAKE_LOG"])
 hold = Path(os.environ["FAKE_HOLD"])
 opus = "opus" in sys.argv[sys.argv.index("--model") + 1]
+sonnet = "sonnet" in sys.argv[sys.argv.index("--model") + 1]
 if opus: hold = Path(json.loads(sys.argv[sys.argv.index("--mcp-config") + 1])["mcpServers"]["blackbird"]["env"]["BLACKBIRD_HOLD"])
 def note(line): 
     with log.open("a") as f: f.write("opus " * opus + line + "\n")
@@ -73,6 +75,12 @@ while True:
         if "OPUS-THINKS" in q:
             say({"type": "stream_event", "event": {"type": "message_start"}}); say({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "thinking"}}})
             time.sleep(0.05); say({"type": "stream_event", "event": {"type": "content_block_stop"}}); draws()
+        stop.wait(); result(False); continue
+    if sonnet and "SONNET-" in q:
+        if "SONNET-LIMIT" in q: say({"type": "result", "subtype": "success", "is_error": True, "result": "You've hit your Sonnet limit · resets 5pm", "num_turns": 1}); continue
+        if "SONNET-GONE" in q: say({"type": "result", "subtype": "success", "is_error": True, "result": "There's an issue with the selected model (claude-sonnet-5-6). It may not exist or you may not have access to it.", "num_turns": 1}); continue
+        if "SONNET-ODD" in q: say({"type": "result", "subtype": "success", "is_error": True, "result": "API Error: something odd", "num_turns": 1}); continue
+        if "SONNET-BUSY" in q: say({"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10, "error_status": 529, "error": "overloaded"})
         stop.wait(); result(False); continue
     if "SLOW" in q: time.sleep(0.9)
     if wait(0.05): result(False); continue

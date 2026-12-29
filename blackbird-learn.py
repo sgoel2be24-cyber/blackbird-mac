@@ -138,7 +138,7 @@ def misheard(asked: list[dict[str, Any]], signs: dict[float, str], known: Callab
             for heard, meant, before in _swaps(plain(one["text"]), plain(two["text"])):
                 take(one["t"], heard, meant, before)
     for e in asked:
-        if e["who"] != "Haiku" or not e["ok"] or signs.get(e["t"]) in ("wrong", "corrected", "again", "failed"):
+        if e["who"] not in ("Haiku", "Sonnet") or not e["ok"] or signs.get(e["t"]) in ("wrong", "corrected", "again", "failed"):
             continue
         said, pairs = plain(e["text"]), {}
         for step in e["steps"]:
@@ -210,7 +210,7 @@ def phrases(asked: list[dict[str, Any]], signs: dict[float, str], quick: Callabl
     for n, e in enumerate(asked):
         said = key(e["text"])
         words = said.split()
-        if e["who"] != "Haiku" or not 2 <= len(words) <= 8 or words[0] in _ANSWERS or _private(e["text"]) or _DICTATED.match(e["text"].strip()):
+        if e["who"] not in ("Haiku", "Sonnet") or not 2 <= len(words) <= 8 or words[0] in _ANSWERS or _private(e["text"]) or _DICTATED.match(e["text"].strip()):
             continue
         if n and 0 < e["t"] - asked[n - 1]["t"] < 120 and asks(asked[n - 1]["reply"]):
             continue  # the answer to a question

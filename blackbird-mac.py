@@ -1316,12 +1316,30 @@ def pick_tab(name: str, all_tabs) -> int | None:
 
 
 def to_tab(name: str) -> None:
-    found = tabs()
+    """The tab with this name: in the window in front, else in the browser windows behind it ("go back to the YouTube tab", said in another app)."""
+    now = target()
+    try:
+        found = tabs() if now is not None else []
+    except LookupError:
+        found = []
     i = pick_tab(name, found)
-    if i is None:
-        raise LookupError(f"no tab here is called {name!r}")
-    if not found[i][2]:
-        press(found[i][1])
+    if i is not None:
+        if not found[i][2]:
+            press(found[i][1])
+        return
+    for window in S["D"].windows.windows():
+        if (window.app or "").lower() not in S["BROWSER_APPS"] or now is not None and window.id == now.id or min(window.box[2:]) < 200:
+            continue
+        try:
+            found = tabs(window)
+        except LookupError:
+            continue
+        if (i := pick_tab(name, found)) is not None:
+            S["D"].windows.activate(window)
+            if not found[i][2]:
+                press(found[i][1])
+            return
+    raise LookupError(f"no tab here is called {name!r}")
 
 
 def close_tabs(name: str = "", number: int = 0, others: bool = False) -> None:

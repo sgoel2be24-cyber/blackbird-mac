@@ -218,7 +218,7 @@ P.sketch('sketch new\nsketch ticks 500,400 radius 180 12 long 20 width 5'); chec
 
 import ast
 tree = ast.parse((ROOT / "blackbird.py").read_text()); fn = {n.name: n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
-sizes = [ast.unparse(c.args[-1]) for c in ast.walk(fn["serve"] if "serve" in fn else tree) if isinstance(c, ast.Call) and (ast.unparse(c.func) == "shoot" or [ast.unparse(a) for a in c.args[:2]] == ["locked", "shoot"])]
+sizes = [ast.unparse(c.args[2 if ast.unparse(c.func) != "shoot" else 0]) for c in ast.walk(fn["serve"] if "serve" in fn else tree) if isinstance(c, ast.Call) and (ast.unparse(c.func) == "shoot" or [ast.unparse(a) for a in c.args[:2]] == ["locked", "shoot"])]
 check("every picture Haiku gets has the size that the pen tells its places in", not fn["screenshot"].args.args and sizes == [str(round(P.FRAME))] * 2, (sizes, P.FRAME))
 
 # ---- ... into the page's window
