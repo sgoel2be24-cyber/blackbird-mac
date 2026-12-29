@@ -152,6 +152,20 @@ def fresh(app="Claude", title="Claude"):
     v = ears(); return v
 
 
+def read(v, *readings, apple=""):
+    """These readings, one after the other, the last one is the whole. (As they came on 2026-12-29: the word it began with changed.)"""
+    v._heard("start", 0.0)
+    for text in readings: v.ears.words = None; v._heard("reading", text); time.sleep(0.03)
+    v.ears.words, v.ears.other = readings[-1], apple or readings[-1]; v._heard("final", readings[-1])
+    until(lambda: not v.live.busy()); time.sleep(0.02)
+mail = "hello Andrew, it has been a while since we caught up. I would love to show you something new that we are working on. It is really exciting"
+def grows(first, then, n=8): words = mail.split(); return [f"{first if k < 14 else then} {' '.join(words[:k])}" for k in range(4, len(words), 5)] + [f"{then} {mail}."]
+for first, then in (("Then write,", "Then right,"), ("Then write,", "Then, right,"), ("Type", "Tight,"), ("Please type", "Please ride,"), ("Then write,", "Then write:"), ("Type", "Type")):
+    v = fresh(); read(v, *grows(first, then)); check(f"{first!r}, heard as {then!r} later: typed once", Screen.text.rstrip(".").lower() == mail.lower() and done == [], (Screen.text, done))
+v = fresh(); read(v, "Make the subject", "Make the subject blackbird. Then write, hello Andrew, it has", "Make the subject blackbird. Then write, hello Andrew, it has been a while", f"Make the subject blackbird. Then, right, {mail}.")
+check("... also after a command", Screen.text.rstrip(".").lower() == mail.lower() and len(done) == 1, (Screen.text, done))
+v = fresh(); read(v, "Type I am late", "Type I am late today I am late", "Type I am late today I am late again."); check("words said twice stay", Screen.text.rstrip(".") == "I am late today I am late again" and done == [], (Screen.text, done))
+
 v = fresh(); say(v, "Type and send the things that I'm saying. The. The. The. The. The. The.")
 check("11:46: nothing is sent", Screen.sent == [] and done == [], (Screen.sent, done)); check("... the words about it are not typed", "saying" not in Screen.text and "things" not in Screen.text, Screen.text)
 v = fresh(); say(v, "Type and send the things that I'm saying."); check("... nothing at all stands there", Screen.text == "" and v.live.taking, Screen.text)

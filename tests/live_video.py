@@ -277,7 +277,7 @@ def mail():
     task("12 draft an email", "Draft a new email for me.", lambda t: m("document.getElementById('box').style.display") == "block", 12, "2-3 s")
     task("13a to Andrew", "Write it to Andrew.", asked, 15, "asks which one")
     task("13b the first one", "The first one.", lambda t: "Andrew Lee" in (m("document.getElementById('to').value") or ""), 12, "4 s with the question")
-    task("14 subject and note", NOTE, lambda t: m("document.getElementById('subject').value").lower().strip(" .") == "blackbird" and "exciting" in body() and "andrew" in body(), 15, "about 1 s behind the voice")
+    task("14 subject and note", NOTE, lambda t: m("document.getElementById('subject').value").lower().strip(" .") == "blackbird" and "exciting" in body() and "andrew" in body() and body().count("caught up") == 1, 15, "about 1 s behind the voice")
     print("   body:", repr(body()), flush=True)
     lines = body().count("\n"); whole = lambda: "exciting" in body()
     task("15 colon and haiku", "Put a colon after that and write a haiku about the product.", lambda t: ":" in body() and body().count("\n") >= lines + 2 and not re.search(r"line break|haiku", body(), re.I) and not state["live"].busy() and m("document.getElementById('subject').value").lower().strip(" .") == "blackbird", 20, "1-2 s")

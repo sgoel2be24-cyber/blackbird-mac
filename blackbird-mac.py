@@ -226,23 +226,24 @@ def number_there(typed: str = "") -> bool:
 _FIELD_AT: dict[str, tuple[float, Any]] = {}  # name → (when, the field): a sentence is read several times while it is spoken
 
 
-def number_field(name: str):
+def number_field(name: str, told: bool = False):
     """The field with this name in the window in front that holds a number ("Exposure", "Scale"), or None. In a browser only a real number field:
-    elsewhere it cannot be known what makes a page take the number."""
+    elsewhere it cannot be known what makes a page take the number. told: Claude has looked at the page and says "set" (a time in a plain field:
+    'set "Playhead time" to 15:50' was refused, and cost 1.8 s, 2026-12-29)."""
     window, name = S["D"].target(), plain(name)
     if window is None or not name:
         return None
-    key = f"{window.id} {name}"
+    key = f"{window.id} {name}{' told' * told}"
     if key in _FIELD_AT and time.monotonic() - _FIELD_AT[key][0] < (3 if _FIELD_AT[key][1] is not None else 0.3):  # (a page may still be loading)
         return _FIELD_AT[key][1]
-    found = [(called != name, len(called), e) for called, e in number_fields() if set(name.split()) <= set(called.split())]
+    found = [(called != name, len(called), e) for called, e in number_fields(told) if set(name.split()) <= set(called.split())]
     pick = min(found, key=lambda f: f[:2])[2] if found and (not found[0][0] or len(found) == 1 or any(not f[0] for f in found)) else None
     _FIELD_AT.clear()
     _FIELD_AT[key] = (time.monotonic(), pick)
     return pick
 
 
-def number_fields() -> list[tuple[str, Any]]:
+def number_fields(told: bool = False) -> list[tuple[str, Any]]:
     """All such fields in the window in front, with their names."""
     window = S["D"].target()
     if window is None:
@@ -250,7 +251,7 @@ def number_fields() -> list[tuple[str, Any]]:
     web, elements = window.app.lower() in S["BROWSER_APPS"], S["D"].snapshot(window=window).elements
     real = getattr(S["D"].seen, "numbers", ())  # (those that are made for a number, by name and place)
     return [(called, e) for e in elements if e.role == "textbox" and e.visible and e.enabled and (called := plain(re.sub(r"\(.*?\)|[:*]", " ", e.name or "")))
-            and ((e.name, e.box) in real or not web and _figures(e.value))]
+            and ((e.name, e.box) in real or (told or not web) and _figures(e.value))]
 
 
 _MEANT: dict[str, Any] = {}  # (a sentence is read several times while it is spoken)
@@ -407,13 +408,13 @@ def all_selected(before: tuple = (None, ""), limit: float = 0.25) -> None:
         time.sleep(0.008)
 
 
-def set_number(name: str, number: str, by: bool = False, clicked: bool = False) -> None:
+def set_number(name: str, number: str, by: bool = False, clicked: bool = False, told: bool = False) -> None:
     """Put a field at this number. name "": the one the keyboard is in. by: so much more (or less) than it has. clicked: it has the keyboard only just now."""
     actuator = S["D"].actuator
     keys_arrived()
     if name:
         _FIELD_AT.clear()
-        if (field := number_field(name)) is None:
+        if (field := number_field(name, told)) is None:
             raise LookupError(f"no field {name!r} that holds a number is in the window in front")
         x, y = field.center
 
@@ -442,9 +443,10 @@ def set_number(name: str, number: str, by: bool = False, clicked: bool = False) 
         if soon(lambda: get(app_element(S["focused_pid"]()), "AXFocusedUIElement") != e, 0.3):
             actuator.press_keys(["shift", "tab"])  # back, for "ten more"
             soon(lambda: get(app_element(S["focused_pid"]()), "AXFocusedUIElement") == e, 0.3)
-        soon(lambda: _amount(get(e, "AXValue")) == _amount(number), 0.1)
+        there = lambda value: _amount(value) == _amount(number) or ":" in number and _clock(value) == _clock(number)
+        soon(lambda: there(get(e, "AXValue")), 0.1)
         now = get(e, "AXValue")
-        if not _figures(now) or _amount(now) == _amount(number):
+        if not _figures(now) or there(now):
             break
         if attempt or get(app_element(S["focused_pid"]()), "AXFocusedUIElement") != e:
             raise LookupError(f"it is at {now} now, not at {number}")
@@ -544,6 +546,16 @@ def _exactly(value) -> float | str:
         return float(bare.replace(",", "."))
     except ValueError:
         return str(value)
+
+
+def _clock(value) -> list[int]:
+    """A time, however it is written: "15:50", "00:15:50:00" and "15:50.00" are the same place in a film."""
+    parts = [int(n) for n in re.findall(r"\d+", str(value))]
+    while parts and not parts[0]:
+        parts.pop(0)
+    while parts and not parts[-1]:
+        parts.pop()
+    return parts
 
 
 def _amount(value) -> float | str:
@@ -2326,8 +2338,8 @@ def in_text(c: str) -> list | None:
         return one(c, lambda: style_words(m.group(2), _STYLES[m.group(1).lower()]))
     if m := full(rf"choose {quoted[:-1]}[\"'”’] (?:in|from|for) (?:the )?[\"'“‘]?([^\"“”]+?)[\"'”’]?(?: (?:list|menu|dropdown|pop-?up))?", c, re.I):
         return one(c, lambda: choose(m.group(1), m.group(2)))
-    if m := full(rf"set {quoted} to ([-+]?\d+(?:\.\d+)?) ?%?", c, re.I):
-        return one(c, lambda: set_number(m.group(1), m.group(2)))
+    if m := full(rf"set (?:the )?{quoted} to [\"'“‘]?([-+]?\d+(?:\.\d+)?|\d{{1,3}}(?:,\d{{3}})+|\d{{1,3}}(?::\d\d){{1,3}}(?:\.\d+)?)[\"'”’]? ?%?", c, re.I):
+        return one(c, lambda: set_number(m.group(1), m.group(2), told=True))
     if m := full(rf"find (?:the )?(?:scene|moment|spot|place)(?: (?:where|with|of))? {quoted}", c, re.I):
         return one(c, lambda: find_scene(m.group(1)))
     if m := full(rf"enter {quoted}|enter (?:the )?(?!return\b|text\b|key\b|full ?screen\b)(.+?)(?: {_KINDS})?", c, re.I):

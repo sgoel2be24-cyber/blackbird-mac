@@ -50,6 +50,7 @@ class Hands:  # a text field that only exists here
     text = ""
     def type_text(self, words): self.text += words; lines.line(f"      ⌨︎ {words!r}"); time.sleep(0.004 * len(words))
     def press_keys(self, keys): self.text = self.text[:-1] if keys == ["backspace"] else self.text; lines.line(f"      ⌨︎ [{'+'.join(keys)}]") if keys != ["backspace"] else None
+    def _tap(self, key): self.text = self.text[:-1]
     def __getattr__(self, name): return lambda *a, **k: None
 
 
@@ -64,7 +65,7 @@ ears.extra = [*ears.extra, "--file", str(file), "--stay"]
 begun[0] = time.monotonic()
 heard = ears.result
 def result(kind, event):
-    if kind == "voice": lines.line("  \033[2m· voice " + ("on" if event["on"] else "off") + "\033[0m")
+    if kind == "voice": lines.line("  \033[2m· voice " + ("quiet" if event.get("perhaps") else "on" if event["on"] else "off") + "\033[0m")
     if kind == "whisper" and "text" in event: lines.line(f"  \033[2m· read {event['text']!r}\033[0m")
     heard(kind, event)
 ears.result = result

@@ -35,13 +35,15 @@ class Pretend:
         self.stdin = self
         threading.Thread(target=self.ears._watch, daemon=True).start()
     def write(self, line):
-        ask = json.loads(line); self.asked.append(ask)
+        ask = json.loads(line); self.asked.append(ask); self.asked_when = [*getattr(self, "asked_when", []), self.now()]
         if self.answers:
             text = self.answers.pop(0)
             threading.Timer(self.after, lambda: self.ears.result("whisper", {"id": ask["id"], "text": text, "sure": self.sure, "seconds": 2.0})).start()
     def flush(self): pass
     def now(self): return time.monotonic() - self.t0
     def voice(self, on): n = self.now(); self.ears.result("voice", {"on": on, "at": n - (0.06 if on else 0.16), "now": n})
+    def perhaps(self): n = self.now(); self.ears.result("voice", {"perhaps": True, "at": n - 0.064, "now": n}); return n - 0.064
+    def off(self, at): self.ears.result("voice", {"on": False, "at": at, "now": self.now()})
     def apple(self, text):
         with self.ears.lock: self.ears.draft, self.ears.draft_all, self.ears.draft_end = text.split(), text.split(), self.now(); self.ears._update()
     def finals(self): return [v for _, k, v in self.got if k == "final"]
@@ -66,6 +68,14 @@ if HALF == "pretend":
         talk(p, (0.5, 0.7, "I don't"), (1.0, 1.7, "I don't like the black hat make it red")); p.end()
         check("a breath after \"I don't\" does not cut the sentence", p.finals() == ["I don't like the black hat. Make it red."], p.got)
         check("... and Whisper reads all of it from the start", len(p.asked) == 2 and p.asked[1]["from"] == p.asked[0]["from"], p.asked)
+    def ahead():
+        p = Pretend(["Go to my cart."], after=0.04); p.voice(True); time.sleep(0.8); at = p.perhaps(); time.sleep(0.2); sure = p.now(); p.off(at); time.sleep(1.4); p.end()
+        check("it is read before it is sure that the voice has stopped, and only once", len(p.asked) == 1 and p.finals() == ["Go to my cart."] and p.asked_when[0] < sure - 0.1 and p.when("pausing") - sure < 0.15, (sure, p.asked_when, p.asked, p.got))
+        p = Pretend(["Go to my cart."], after=0.2); p.voice(True); time.sleep(0.8); at = p.perhaps(); time.sleep(0.1); p.off(at); time.sleep(1.4); p.end()
+        check("... also when the words come after that", len(p.asked) == 1 and p.finals() == ["Go to my cart."], (p.asked, p.got))
+    def ahead_not():
+        p = Pretend(["Go to my", "Go to my cart."], after=0.05); p.voice(True); time.sleep(0.8); p.perhaps(); time.sleep(0.4); p.apple("go to my cart"); p.voice(False); time.sleep(1.4); p.end()
+        check("you only drew breath: what was read then does not count", len(p.asked) == 2 and p.finals() == ["Go to my cart."] and [v for _, k, v in p.got if k == "reading"] == ["Go to my cart."], (p.asked, p.got))
     def noise():
         p = Pretend(["Thank you."]); talk(p, (0.3, 1.0, "")); p.end()
         check("a cough is not \"Thank you\"", p.finals() == [] and p.when("nothing"), p.got)
@@ -106,7 +116,7 @@ if HALF == "pretend":
         check("... and not when they heard different things", p.finals() == [], p.got)
 
 
-    jobs = [threading.Thread(target=f) for f in (complete, breath, noise, unsure, late, loading, twice, two, let_go, before_key, off, video, quiet, quiet_noise)]
+    jobs = [threading.Thread(target=f) for f in (complete, breath, ahead, ahead_not, noise, unsure, late, loading, twice, two, let_go, before_key, off, video, quiet, quiet_noise)]
     [j.start() for j in jobs]; [j.join() for j in jobs]
 
     tidy = sd.tidy_reading
@@ -136,6 +146,22 @@ if HALF == "pretend":
     for text in ("Draft an email to", "Send a message to", "Write it to", "call it the"): check(f"{text!r}: a name comes, it waits {sd.voice_pause(text)} s", sd.voice_pause(text) == 2.0)
     for text in ("what are you looking for", "scroll down and", "go back to the page I came from"): check(f"{text!r} waits no longer than before", sd.voice_pause(text) <= 1.1, sd.voice_pause(text))
     check("a “to” before a pause is no “too”", sd.likelier("Write it too.", "Write it to") == "Write it to" and sd.likelier("I want that too.", "I want that too") == "I want that too." and sd.likelier("Write it too.", "") == "Write it too.")
+    for heard, apple, want in (("Raise Steve's audio bye to", "Raise Steve's audio by two", "Raise Steve's audio by two"), ("Turn it down by for", "turn it down by four", "Turn it down by four"), ("Go to", "go to", "Go to"),
+                               ("Send it to", "send it to", "Send it to"), ("Raise it by two.", "raise it by two", "Raise it by two."), ("What is it for?", "what is it four", "What is it for?")):
+        check(f"{heard!r} / {apple!r}: a number at the end is one", sd.likelier(heard, apple) == want, sd.likelier(heard, apple))
+    for heard, want in (("Press Enter. Twice.", "Press Enter twice"), ("Scroll down. A little.", "Scroll down a little"), ("Zoom in, three times.", "Zoom in three times"), ("I told him. Twice.", "I told him. Twice."), ("Open Safari. A little.", "Open Safari. A little."), ("Scroll down.", "Scroll down.")):
+        for app in ("google chrome", "blender"):
+            was, sd._front_app = sd._front_app, lambda app=app: app
+            try: check(f"{heard!r} → {want!r} ({app} in front)", sd.how_much(heard) == want, sd.how_much(heard))
+            finally: sd._front_app = was
+    for text in ("new tab", "close this tab", "Close the window.", "clear it", "underline that", "pause the video", "skip the ad", "full screen"): check(f"{text!r}: whatever follows, it stays right, so {sd.voice_pause(text)} s", sd.voice_pause(text) <= 0.27, sd.voice_pause(text))
+    for text in ("mute", "go back", "open safari", "scroll down", "press enter", "zoom in", "play the video", "volume up"): check(f"{text!r} can still turn into something else ({text} ... the tab, twice, a little): {sd.voice_pause(text)} s", 0.35 <= sd.voice_pause(text) <= 0.45, sd.voice_pause(text))
+    for text, least in (("close", 0.8), ("open google", 0.8), ("search for cats", 0.7)): check(f"{text!r} could go on: {sd.voice_pause(text)} s", sd.voice_pause(text) >= least, sd.voice_pause(text))
+    for heard, apple, want in (("Then right, hello Andrew, it has been", "", "Then write, hello Andrew, it has been"), ("Then, right, hello Andrew, it has", "", "Then, write, hello Andrew, it has"), ("Right, hello Andrew, how are you", "", "Write, hello Andrew, how are you"),
+                               ("Make the subject black. Then right, hello Andrew, it has", "", "Make the subject black. Then write, hello Andrew, it has"), ("Right that in red", "Write that in red", "Write that in red"), ("Right, thanks for the photos", "Write thanks for the photos", "Write, thanks for the photos"),
+                               *((same, other, same) for same, other in (("Right. Hello.", ""), ("Right, hello there", ""), ("Go left, then right", ""), ("Right click on the file", "Write click on the file"), ("Left, right, up", ""), ("Turn right. Hello Andrew, how are you", ""),
+                                                                         ("Right that in red", "right that in red"), ("Right, open Safari", "right open Safari"), ("The right hello page is this", ""), ("Move it to the right half", "")))):
+        check(f"{heard!r} / {apple!r} → {want!r}", sd.meant_write(heard, apple) == want, sd.meant_write(heard, apple))
     for text in ("stop", "yes", "no"): check(f"{text!r} waits {sd.voice_pause(text)} s", sd.voice_pause(text) <= 0.2)
     for whisper, apple, want in [("Choose Blender.", "close blender", "close blender"), ("Know that.", "undo that", "undo that"), ("Draw a cat.", "scroll down", "Draw a cat."),
                                  ("Scroll down.", "scroll town", "Scroll down."), ("Sand it.", "send it", "Sand it."), ("Close the foot tab.", "", "Close the foot tab.")]:

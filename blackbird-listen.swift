@@ -25,6 +25,7 @@
 //   {"id":3,"from":12.3,"to":14.5,"prompt":"Open Chrome. …"}      seconds of audio since the start
 // It then also writes:
 //   {"type":"voice","on":true,"at":12.4,"now":12.5}     your voice began (or, on:false, ended) at …
+//   {"type":"voice","perhaps":true,"at":…,"now":…}      it has been quiet for 64 ms: perhaps it ended at …
 //   {"type":"whisper","ready":true,"ms":850}            the model is loaded
 //   {"type":"whisper","id":3,"text":"…","sure":-0.12,"ms":240}   sure: 0 is certain, below -0.4 a guess
 // With --cohere <folder> --hear <blackbird-hear> as well, Cohere Transcribe 2 Nano reads instead: 0.05-0.1 s for a
@@ -438,6 +439,9 @@ final class Whisper {
                 talking = true
                 emit(["type": "voice", "on": true, "now": now,
                       "at": Double(listened - loud * Whisper.window) / Double(Whisper.rate)])
+            } else if talking && quiet == 2 {  // perhaps the end: blackbird has it read already
+                emit(["type": "voice", "perhaps": true, "now": now,
+                      "at": Double(listened - quiet * Whisper.window) / Double(Whisper.rate)])
             } else if talking && quiet >= 5 {
                 talking = false
                 emit(["type": "voice", "on": false, "now": now,
@@ -649,7 +653,7 @@ struct Listen {
             let whisper = try argument("--whisper").map { try Whisper(folder: $0, from: file.processingFormat) }
             #endif
             if flag("--stay") {  // stand in for a microphone: the file, then silence
-                let step = AVAudioFrameCount(file.processingFormat.sampleRate / 10)
+                let step = AVAudioFrameCount(file.processingFormat.sampleRate / 20)  // (a microphone's pieces come every 43 ms)
                 let over = Task {
                     await waitForEndOfInput { line in
                         #if WHISPER
@@ -673,7 +677,7 @@ struct Listen {
                     whisper?.add(buffer)
                     #endif
                     if let converted = converter.convert(buffer) { feed.yield(AnalyzerInput(buffer: converted)) }
-                    played += 0.1
+                    played += 0.05
                     let ahead = played - Date().timeIntervalSince(begun)
                     if ahead > 0 { try await Task.sleep(nanoseconds: UInt64(ahead * 1_000_000_000)) }
                 }

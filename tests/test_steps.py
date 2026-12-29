@@ -609,6 +609,10 @@ check("“write hi to Sam” and “write hello world in python” are not", lab
 check("“write a haiku” is for Haiku", labels("write a haiku about rain") == [])
 check("... typed while you say it", sd._TYPE_WORD.match("Then write: Hello Andrew") and sd._TYPE_WORD.match("write hello Andrew, it") and not sd._TYPE_WORD.match("write a poem") and not sd._TYPE_WORD.match("write hello to Sam"))
 acts = lambda text: [s.label for s in sd.act_steps(text) or []]
+for said, want in (("Press Enter twice", ["press enter"] * 2), ("press tab three times", ["press tab"] * 3), ("Undo that twice.", ["press cmd+z"] * 2), ("please scroll down two times", ["scroll down 5"] * 2), ("zoom in 3 times", ["press cmd+="] * 3), ("undo twice and press enter", ["press cmd+z"] * 2 + ["press enter"])):
+    steps, _, rest = sd.split_plan(said); check(f"{said!r}: so often", [s.label for s in steps] == want and not rest, ([s.label for s in steps], rest))
+for said in ("click on next twice", "press send twice", "make it twice as big"): check(f"{said!r} is for Claude", not sd.split_plan(said)[0], sd.split_plan(said))
+check("... a text or a search that ends so is one", [sd.split_plan(t)[0][0].label for t in ("type hello twice", "search for think twice")] == ["type 'hello twice'", "search 'think twice' on the site in front, else Google"], [sd.split_plan(t)[0] for t in ("type hello twice", "search for think twice")])
 check("the same key several times", acts("press down 5 times") == ["press down"] * 5 and acts("press cmd+z x3") == ["press cmd+z"] * 3 and acts("press tab") == ["press tab"], acts("press down 5 times"))
 check("ctrl+end is cmd+down here", acts("press ctrl+end") == ["press cmd+down"] and acts("press ctrl+shift+home") == ["press cmd+shift+up"])
 check("every Blackbird underlined, at once", labels("Underline every Blackbird in the email") == ["underline every 'blackbird'"] and labels("make every blackbird bold") == ["bold every 'blackbird'"], labels("Underline every Blackbird in the email"))
@@ -797,7 +801,7 @@ sd.front_browser = was[1]; sd.D.__class__.actuator = hands_was; del sd.D.focus_t
 check("paragraphs without a blank line: every line", len(M._paragraphs("one\ntwo\nthree")) == 3)
 
 # a number in a field, in one step
-was = {k: getattr(M, k) for k in ("number_field", "number_there")}; F = lambda value: types.SimpleNamespace(value=value); M.number_field = lambda name: {"exposure": F("0"), "scale": F("100 %"), "steve audio": F("-3"), "width": F("800")}.get(name); there = {"number": False}; M.number_there = lambda *a: there["number"]
+was = {k: getattr(M, k) for k in ("number_field", "number_there")}; F = lambda value: types.SimpleNamespace(value=value); M.number_field = lambda name, told=False: {"exposure": F("0"), "scale": F("100 %"), "steve audio": F("-3"), "width": F("800")}.get(name); there = {"number": False}; M.number_there = lambda *a: there["number"]
 for said, at_once in (("Put the exposure at 1.", "put exposure at 1"), ("set the scale to 120 percent", "put scale at 120"), ("turn the exposure down to minus 0.5", "put exposure at -0.5"), ("Raise Steve's audio by two.".replace("two", "2"), "raise steve's audio by 2"), ("put the timer at 5", None), ("put it at 130", None), ("Go 10 more.", None), ("raise the bar by 2", None),
                       ("reduce the width by 50 percent", None), ("reduce the width by 50", "reduce the width by 50"), ("raise the scale by 10%", "raise the scale by 10%"), ("Set volume to 40", "volume 40"), ("set the volume to 40 percent", "volume 40"), ("set a timer to 5 minutes", None)):
     got = sd.split_plan(said); check(f"{said!r}: " + (at_once or "for Haiku"), [s.label for s in got[0]] == ([at_once] if at_once else []), got)
@@ -811,10 +815,10 @@ for asked, said, want in (("What saturation value should I set for Danny's clip?
     sd.LAST.update(reply=asked, at=time.monotonic()); got = sd.split_plan(said); check(f"asked {asked!r}: {said!r} is " + (want[0] if want else "for Haiku"), [s.label for s in got[0]] == want, got)
 sd.LAST.update(reply="How much louder should Steve's audio be?", at=time.monotonic()); check("... nor when the next one is asked for: the field just set keeps its value", all((sd.LAST.update(reply=q, at=time.monotonic()), M.number_meant())[1] is None for q in ("Danny's clip is at 130 now. What should the next one be?", "What value should the next clip get?")) and all((sd.LAST.update(reply=q, at=time.monotonic()), M.number_meant())[1] == "" for q in ("What's next?", "What would you like me to do next?")))
 sd.LAST.update(reply="How much louder should Steve's audio be?", at=time.monotonic()); check("... the longer name when two fit", M.number_meant() == "audio steve", M.number_meant())
-reads = []; fields_now = M.number_fields; M.number_fields = lambda: (reads.append(1), fields_now())[1]; sd.LAST.update(reply="What saturation value?", at=time.monotonic()); [sd.split_plan("put it at 130") for _ in range(5)]; check("... the window is read once for it", len(reads) == 1, len(reads))
+reads = []; fields_now = M.number_fields; M.number_fields = lambda told=False: (reads.append(1), fields_now())[1]; sd.LAST.update(reply="What saturation value?", at=time.monotonic()); [sd.split_plan("put it at 130") for _ in range(5)]; check("... the window is read once for it", len(reads) == 1, len(reads))
 sd.LAST.update(reply="What saturation value?", at=time.monotonic() - 40); check("... and a while later the field with the keyboard again", M.number_meant() == ""); sd.LAST.clear(); sd.LAST.update(was_last); M.number_fields, M.number_field = was_fields, was_field
-M.number_field = lambda name: types.SimpleNamespace(name="Opacity (%)", value="50") if name == "opacity" else None; got = sd.split_plan("raise the opacity by 10 percent"); check("a page says per cent in the name of the field", [s.label for s in got[0]] == ["raise the opacity by 10 percent"], got)
-M.number_field = lambda name: F("6500") if name == "temperature" else None; got = sd.split_plan("set the temperature to 5500"); check("a photo has a temperature", [s.label for s in got[0]] == ["put temperature at 5500"], got)
+M.number_field = lambda name, told=False: types.SimpleNamespace(name="Opacity (%)", value="50") if name == "opacity" else None; got = sd.split_plan("raise the opacity by 10 percent"); check("a page says per cent in the name of the field", [s.label for s in got[0]] == ["raise the opacity by 10 percent"], got)
+M.number_field = lambda name, told=False: F("6500") if name == "temperature" else None; got = sd.split_plan("set the temperature to 5500"); check("a photo has a temperature", [s.label for s in got[0]] == ["put temperature at 5500"], got)
 for said, label in (("Turn it down 10 more.", "10 less"), ("go down 5 more", "5 less"), ("5 less", "5 less"), ("up 5 more", "5 more")): got = sd.split_plan(said); check(f"... {said!r}: {label}", [s.label for s in got[0]] == [label], got)
 was_page, M._page = M._page, lambda e: (7, "Photo", ""); M.SET.update(name="Exposure", was="0", field=None, focus=None, earlier={}, pid=sd.focused_pid(), at=time.monotonic(), page=M._page(None), box=None, now="1"); was_get, M.get = M.get, lambda e, a: None  # (the keyboard is still in it)
 for said in ("Go back.", "No, I don't like that, go back.", "No, I don't like that. Go back.", "undo that", "No put it back", "I don't like that, undo it please"): got = sd.split_plan(said); check(f"a number was set at once: {said!r} puts the old one there", [s.label for s in got[0]] == ["put Exposure back at 0"] and not got[2], got)
@@ -862,7 +866,7 @@ was = {k: getattr(M, k) for k in ("get", "app_element", "frame", "number_field",
 where = [(7, "Cart (1)", "")]; M._page = lambda e: where[0]
 M.AXUIElementSetAttributeValue = lambda e, name, value: page.go(page.all.index(e)) if name == "AXFocused" and e in page.all and page.takes else None
 M.app_element = lambda pid: "app"; M.frame = lambda e: e.d.get("box"); M.get = lambda e, name: (page.focus() if name == "AXFocusedUIElement" else None) if e == "app" else e.d.get(name); M.select_all = lambda: page.press_keys(["cmd", "a"])
-M.number_field = lambda name: types.SimpleNamespace(center=(20, 50) if name == "height" else (20, 10), value=page.all[name == "height"].d["AXValue"]); sd.D.__class__.actuator = property(lambda self: page)
+M.number_field = lambda name, told=False: types.SimpleNamespace(center=(20, 50) if name == "height" else (20, 10), value=page.all[name == "height"].d["AXValue"]); sd.D.__class__.actuator = property(lambda self: page)
 def put(name, number, by=False, **how):
     global page; page = Fields(**how); M.SET.clear()
     try: M.set_number(name, number, by); told = ""
@@ -872,6 +876,11 @@ check("a second field, while the first still has the keyboard: the right one is 
 check("... the click does not get there: said so, and no key is pressed", (got := put("height", "5", takes=False))[0] == ["800", "1,200"] and "did not go" in got[1] and all(isinstance(k, tuple) for k in page.keys), (got, page.keys))
 check("a first figure that got lost: once more", put("width", "130", lost=1) == (["130", "1,200"], "") and page.keys.count("130") == 2, page.keys)
 check("... what it had is kept for “go back”", (M.SET.get("name"), M.SET.get("was")) == ("width", "800"), M.SET)
+for has in ("00:00", "00:00:00:00"): page = Fields(); M.SET.clear(); page.all[0].d["AXValue"] = has; M.set_number("width", "15:50", told=True); check(f"a time in place of {has}", page.all[0].d["AXValue"] == "15:50" and page.keys.count("15:50") == 1 and "tab" in page.keys, page.keys)
+check("a time, however it is written", M._clock("15:50") == M._clock("00:15:50:00") == M._clock("15:50.00") == [15, 50] != M._clock("15:05"))
+for told in ('set "Playhead time" to 15:50', 'set "Start" to 00:15:50:12', 'set "Price" to 1,200', 'set the "Scale" to "120"', 'set "Exposure" to -0.5'): check(f"{told} is a step", (got := sd.act_steps(told)) and got[0].label == told, got)
+for told in ('set "Name" to Nora', 'set "Date" to 3/4', 'set "Scale" to 12:3'): check(f"{told} is none", not M.in_text(told))
+page = Fields(); M.SET.clear(); M.set_number("width", "130")
 page.keys.clear(); M.set_number("", "5", True); check("“5 more” in the field the keyboard is in: no click", page.all[0].d["AXValue"] == "135" and not any(isinstance(k, tuple) for k in page.keys), (page.all[0].d, page.keys))
 steps = M.put_back("go back"); check("... then “go back” is about that, not about the page", steps is not None and "Width back at 130" in steps[0].label, (steps, M.SET)); page.keys.clear(); steps[0].run(); check("... and it is as before", page.all[0].d["AXValue"] == "130" and not any(isinstance(k, tuple) for k in page.keys), page.keys)
 steps = M.put_back("undo that"); check("... a second “undo that”: the number set before that one", "width back at 800" in steps[0].label, (steps[0].label, M.SET)); steps[0].run(); check("... it is there again", page.all[0].d["AXValue"] == "800", page.all[0].d)

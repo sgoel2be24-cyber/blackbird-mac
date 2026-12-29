@@ -75,7 +75,7 @@ real, sd.subprocess.Popen = sd.subprocess.Popen, Popen
 h, o = sd.Haiku(), sd.Opus(); h.start(); o.start()
 sd.subprocess.Popen = real
 ha, oa = (p.args for p in Popen.seen)
-check("Haiku's command line is unchanged", ha[ha.index("--model") + 1:ha.index("--model") + 4] == ["claude-haiku-5-5", "--effort", "low"] and ha[ha.index("--mcp-config") + 1] == sd.MCP_CONFIG and list(json.loads(sd.MCP_CONFIG)["mcpServers"]["blackbird"]["env"]) == ["BLACKBIRD_MAIN"]
+check("Haiku's command line is unchanged", ha[ha.index("--model") + 1:ha.index("--model") + 4] == ["claude-haiku-5-5", "--effort", "low"] and [env := json.loads(ha[ha.index("--mcp-config") + 1])["mcpServers"]["blackbird"].pop("env"), env.pop("BLACKBIRD_ALONG")] and env == json.loads(sd.MCP_CONFIG)["mcpServers"]["blackbird"]["env"] and list(json.loads(sd.MCP_CONFIG)["mcpServers"]["blackbird"]["env"]) == ["BLACKBIRD_MAIN"]
       and json.loads(sd.MCP_CONFIG)["mcpServers"]["blackbird"]["env"]["BLACKBIRD_MAIN"] == str(os.getpid()), ha[:9])
 check("Opus' differs in the model and its hold file only", oa[oa.index("--model") + 1] == "claude-opus-5-6" and [i for i, (a, b) in enumerate(zip(ha, oa)) if a != b] == [3, 9] and len(ha) == len(oa), [i for i, (a, b) in enumerate(zip(ha, oa)) if a != b])
 check("each holds back its own acts", h.hold != o.hold and json.loads(oa[oa.index("--mcp-config") + 1])["mcpServers"]["blackbird"]["env"]["BLACKBIRD_HOLD"] == str(o.hold))

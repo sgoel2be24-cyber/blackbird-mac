@@ -88,6 +88,7 @@ ARGS = [a for a in sys.argv[1:] if a not in FLAGS | {"--moonshine", "--install-s
         and not a.startswith(("--locale=", "--talk-key="))]
 
 if MCP_MODE:  # module level, so the tool annotations below resolve
+    from mcp.server.mcpserver import Context
     from mcp.types import ImageContent, TextContent
     from pydantic import Field
 
@@ -490,13 +491,13 @@ def pause(seconds: float) -> None:
 def _until(check, seconds: float) -> float | None:
     """Seconds until check() is true, or None when it never was."""
     t0 = time.monotonic()
-    while time.monotonic() - t0 < seconds:
+    while (asked := time.monotonic()) - t0 < seconds:
         try:
             if check():
                 return time.monotonic() - t0
         except Exception:
             pass
-        time.sleep(0.1)
+        time.sleep(min(0.1, max(0.015, 3 * (time.monotonic() - asked))))  # what is asked quickly is asked often
     return None
 
 
@@ -2003,6 +2004,9 @@ _SPOKEN_FILLER = re.compile(r"^(?:(?:um+|uh+|so|now|just|and|go ahead and)[\s,]+
                             r"on that|on it|in this|over there))+$", re.I)
 
 
+_SO_OFTEN = re.compile(r"(.+?),? (?:twice|([2-9]|1\d|20|two|three|four|five|six|seven|eight|nine|ten) times)(?: in a row)?", re.I)
+
+
 def parse(cmd: str) -> list[Step] | None:
     """One command -> fast steps, or None when Haiku should handle it.
 
@@ -2022,6 +2026,12 @@ def parse(cmd: str) -> list[Step] | None:
             for step in steps:
                 step.browser = BROWSERS[m.group(2).lower()]
             return steps
+    if m := _SO_OFTEN.fullmatch(tidy(c)):
+        once = _parse(m.group(1))
+        if once and len(once) == 1 and (once[0].kind in ("keys", "scroll") or once[0].kind == "blender" and re.match(r"zoom|(?:move|go|come) (?:in|out|closer|away)", once[0].label)):  # ("press enter twice" clicked on "enter twice" until 2026-12-29)
+            return once * (int(n) if (n := m.group(2) or "two").isdigit() else ("two", "three", "four", "five", "six", "seven", "eight", "nine", "ten").index(n.lower()) + 2)
+        if once and once[0].kind == "click":
+            return None
     steps = _parse(c)
     if steps is None and not re.match(r"(?:please )?write\b", c, re.I) and (tidied := tidy(c)) and tidied != c:  # ("write so much after thank you" is no "write so much after")
         steps = _parse(tidied)
@@ -3549,9 +3559,11 @@ def searched_here(step: Step, run: Run) -> bool:
                                                                                          if field is not None else "shows no search field: it may be behind an icon"))
 
 
-def run_step(step: Step, run: Run, more: bool, spot: Spot | None = None) -> None:
+def run_step(step: Step, run: Run, more: "bool | Callable[[], bool]", spot: Spot | None = None) -> None:
     """Do one step. Addresses open in the browser this run opened, else the one in front, else the
-    default. When more follows, wait for an opened app to come to the front, and for a page's title."""
+    default. When more follows, wait for an opened app to come to the front, and for a page's title.
+    (more may be something to ask when the step is done: Claude is still writing.)"""
+    goes_on = more if callable(more) else lambda: more
     D.last_input_t = time.time()
     if step.kind == "search":  # "search X": on the site this run opened, else the one in front
         if not DRY and searched_here(step, run):
@@ -3593,7 +3605,7 @@ def run_step(step: Step, run: Run, more: bool, spot: Spot | None = None) -> None
         if run.site == "excalidraw":  # the tool server draws into it, and has a RECENT of its own
             LIVE_DIR.mkdir(exist_ok=True)
             (LIVE_DIR / "page.at").write_text(repr(time.time()))
-        if more and app:
+        if app and goes_on():
             _until(lambda: (w := D.target()) is not None and w.app == app and bool(w.title)
                    and w.title != before, 4.0)
         return
@@ -3624,7 +3636,7 @@ def run_step(step: Step, run: Run, more: bool, spot: Spot | None = None) -> None
         name = Path(step.opens_app).stem
         if name.lower() in BROWSER_APPS:
             run.browser = name
-        if more and not wait_front(name, 8.0):  # (a big app's first start takes a while)
+        if goes_on() and not wait_front(name, 8.0):  # (a big app's first start takes a while)
             raise RuntimeError(LOCKED if screen_locked() else
                                f"{name} did not come to the front, so the rest was not done")
 
@@ -3841,8 +3853,103 @@ def _type_over_number(step: Step, kinds: list[str]) -> None:
 WORKED: dict[str, float] = {"at": -1e9}  # when something else than the pen was last used: a tick after that is one of a list that is worked off
 
 
-def act(commands: list[str], confirmed: bool = False, look: bool = False, last: bool = False) -> dict[str, Any]:
+class Plan:
+    """The steps of one act while Claude is still writing them: each is done as soon as it is there (Along), 0.25 s sooner for a single
+    one, and a second and more for the first of many (2026-12-29). act goes through it as through a list; where it has to know what
+    follows, it waits until that is written, too."""
+    WAIT = 15.0  # nothing came for so long: there is nothing more
+
+    def __init__(self, since: float = 0.0) -> None:
+        self.cv = threading.Condition()
+        self.steps: list[str] = []     # what act goes by (it may put one in between)
+        self.written: list[str] = []   # as they came
+        self.more = self.closed = self.dropped = False
+        self.said: tuple[bool, bool, bool] | None = None  # confirmed, look, last: known when all is written
+        self.since = since or time.time()  # a stop said after this is meant for it
+        self.did: list[str] = []
+        self.result: dict[str, Any] | None = None
+        self.over = threading.Event()
+        self.again = False  # the answer broke off, and is written anew
+
+    def grow(self, steps: list[str], more: bool, closed: bool) -> None:
+        with self.cv:
+            if not self.closed:
+                self.steps += steps[len(self.written):]
+                self.written, self.more, self.closed = list(steps), more, closed
+                self.cv.notify_all()
+
+    def finish(self, steps: list[str], confirmed: bool, look: bool, last: bool) -> None:
+        """The whole call is here."""
+        with self.cv:
+            if steps[:len(self.written)] != self.written:
+                self.dropped = True
+            else:
+                self.steps += steps[len(self.written):]
+                self.written = list(steps)
+            self.closed, self.said = True, (confirmed, look, last)
+            self.cv.notify_all()
+
+    def drop(self) -> None:
+        with self.cv:
+            self.closed = self.dropped = True
+            self.cv.notify_all()
+
+    def _wait(self, known) -> None:
+        end = time.monotonic() + self.WAIT
+        while not (known() or self.dropped):
+            if stopped_since(self.since):
+                raise Stopped
+            if time.monotonic() > end:
+                self.closed = self.dropped = True
+                return
+            self.cv.wait(0.05)
+
+    def has(self, index: int) -> bool:
+        with self.cv:
+            self._wait(lambda: self.closed or len(self.steps) > index)
+            return not self.dropped and len(self.steps) > index
+
+    def follows(self, index: int) -> bool:
+        """Does another one come after this? Known as soon as that one is begun."""
+        with self.cv:
+            self._wait(lambda: self.closed or self.more or len(self.steps) > index + 1)
+            return not self.dropped and (len(self.steps) > index + 1 or self.more and not self.closed)
+
+    def whole(self) -> tuple[bool, bool, bool]:
+        with self.cv:
+            self._wait(lambda: self.said is not None)
+            return self.said or (False, False, False)
+
+    def __iter__(self):
+        index = 0
+        while self.has(index):
+            yield self.steps[index]
+            index += 1
+
+    def __len__(self) -> int:
+        return len(self.steps)
+
+    def __getitem__(self, index):
+        if isinstance(index, int) and index >= 0:
+            self.has(index)
+        return self.steps[index]
+
+    def __setitem__(self, index: int, text: str) -> None:
+        self.steps[index] = text
+
+    def insert(self, index: int, text: str) -> None:
+        self.steps.insert(index, text)
+
+
+BEGUN: dict[str, Any] = {"steps": [], "at": -1e9}
+"""Steps of an answer that broke off and is written anew: they are done, so they are not done twice."""
+
+
+def act(commands: "list[str] | Plan", confirmed: bool = False, look: bool = False, last: bool = False) -> dict[str, Any]:
     t0 = time.monotonic()
+    plan = commands if isinstance(commands, Plan) else None
+    if plan is not None and PRESSED["name"]:
+        last = plan.whole()[2]
     if pressed_again(commands, last):
         PRESSED["name"] = ""
         return {"ok": True, "done": 0, "already_done": f"{commands[0]!r} was done by the call before: not done again",
@@ -3850,13 +3957,20 @@ def act(commands: list[str], confirmed: bool = False, look: bool = False, last: 
     PRESSED["name"] = ""
     if MCP_MODE:
         take_sent_picture()
-    commands = list(PEN.merge(commands))
-    done: list[str] = []
+    if plan is None:
+        commands = list(PEN.merge(commands))
+    elif re.match(r"\s*pen\b", commands[0] if plan.has(0) else "", re.I):
+        plan.whole()  # what the pen writes appears together
+        plan.steps[:] = PEN.merge(plan.steps)
+    follows = plan.follows if plan is not None else lambda index: index < len(commands) - 1
+    twice = list(BEGUN["steps"]) if time.monotonic() - BEGUN["at"] < 30 else []
+    BEGUN["steps"] = []
+    done: list[str] = plan.did if plan is not None else []
     out: dict[str, Any] = {"ok": True}
     run = Run()
     kinds: list[str] = []  # the kind of each step that ran
     letter = Letter()
-    started = time.time()
+    started = plan.since if plan is not None else time.time()
     ms_each: list[int] = []  # how long each command took
     before = D.target()
     stood = MAC.dialog(before)  # a dialog that is there already is no news
@@ -3868,9 +3982,15 @@ def act(commands: list[str], confirmed: bool = False, look: bool = False, last: 
     chose = False  # the last click chose something in a menu
     for_people: list[tuple[str, int, int]] | None = None  # it went into a field for people: what was there before
     asked = -1  # the command after which it was looked for people to choose from
+    nobody = False  # ... and nobody is chosen yet
     for index, text in enumerate(commands):
         command_t0 = time.monotonic()
-        if text.strip().lower() == "look" and index == len(commands) - 1:  # meant as look=true
+        if index < len(twice) and twice[index] == text:
+            done.append(text)
+            ms_each.append(0)
+            continue
+        twice = []
+        if text.strip().lower() == "look" and not follows(index):  # meant as look=true
             look = True
             done.append(text)
             ms_each.append(0)
@@ -3910,7 +4030,7 @@ def act(commands: list[str], confirmed: bool = False, look: bool = False, last: 
                 try:
                     judge(step, spot)
                 except NeedsOK as need:
-                    if need.forbidden or not confirmed:  # (a window that asks for a password stays the person's either way)
+                    if need.forbidden or not (confirmed or plan is not None and plan.whole()[0]):  # (a window that asks for a password stays the person's either way)
                         raise
                     if _pays(step, spot):
                         if time.monotonic() - PRICE_ASKED[0] > 120:
@@ -3918,7 +4038,7 @@ def act(commands: list[str], confirmed: bool = False, look: bool = False, last: 
                         PRICE_ASKED[0] = -1e9
                 if step.kind == "type":
                     _type_over_number(step, kinds)
-                run_step(step, run, more=look or i < len(steps) - 1 or index < len(commands) - 1,
+                run_step(step, run, more=look or i < len(steps) - 1 or follows(index) or plan is not None and (lambda: plan.whole()[1]),
                          spot=spot)
                 kinds.append(step.kind)
                 letter.takes(step, spot, for_people is not None)
@@ -3950,14 +4070,23 @@ def act(commands: list[str], confirmed: bool = False, look: bool = False, last: 
             break
         done.append(text)
         ms_each.append(round((time.monotonic() - command_t0) * 1000))
-        if for_people is not None and kinds and kinds[-1] == "type" and (index < len(commands) - 1 or not look):  # "to Andrew, subject Lunch": the plan would go on with nobody chosen
+        if for_people is not None and kinds and kinds[-1] == "type" and (follows(index) or not (plan.whole()[1] if plan is not None else look)):  # "to Andrew, subject Lunch": the plan would go on with nobody chosen
             names, asked = _offered(text, for_people), index
             ms_each[-1] = round((time.monotonic() - command_t0) * 1000)
-            if names and index == len(commands) - 1:
-                last, out["which"] = False, _which(names)
+            if names and not follows(index):
+                nobody, out["which"] = True, _which(names)
+            elif names and plan is not None and not plan.has(index + 1):
+                break
             elif names and not _chooses(commands[index + 1], names):
                 out.update(ok=False, error=f"stopped after {text!r}. " + _which(names) + " Then go on with what remains.")
                 break
+    acted_at = time.monotonic()
+    if plan is not None and not out.get("stopped"):
+        confirmed, said_look, last = plan.whole()
+        look = look or said_look
+        if plan.dropped:
+            return {"ok": False, "done": len(done), "error": f"Only this was done: {done}. See how it is now, then do what is left."}
+    last = last and not nobody
     if len(done) < len(commands):
         out["remaining"] = commands[len(done):]
     out["done"] = len(done)
@@ -3966,7 +4095,7 @@ def act(commands: list[str], confirmed: bool = False, look: bool = False, last: 
         out["said"] = " ".join(ANSWER)
         ANSWER.clear()
     pressed = bool(kinds) and kinds[-1] in {"click", "type", "keys", "press", "menu", "hover"}
-    if last and out["ok"] and not look and pressed and _until(lambda: came_up() is not None, 0.25) is not None:
+    if last and out["ok"] and not look and pressed and _until(lambda: came_up() is not None, max(0.01, acted_at + 0.25 - time.monotonic())) is not None:
         last = False  # "Save changes?" after Done: the request is not finished yet
     if out["ok"] and not look and kinds and kinds[-1] == "type" and asked != len(commands) - 1 and (names := _offered(commands[-1])):  # "Andrew": which of the two?
         last = False
@@ -5303,6 +5432,12 @@ def serve() -> None:
             data, mime = png_base64(image), "image/png"
         return image, data, mime, round((time.monotonic() - t0) * 1000), live is not None
 
+    global ALONG
+    try:
+        ALONG = Along(Path(os.environ["BLACKBIRD_ALONG"]), lambda plan: locked(act, plan)) if os.environ.get("BLACKBIRD_ALONG") else None
+    except OSError:
+        ALONG = None  # then a plan is done when it is whole
+
     @server.tool(name="act", structured_output=False)
     async def act_tool(
         steps: Annotated[list[str], Field(description=ACT_GRAMMAR)],
@@ -5316,12 +5451,19 @@ def serve() -> None:
                         "a second time.")] = False,
         picture: Annotated[bool, Field(
             description="Also return a picture of the screen when done: for games, drawings and images, where words are not enough. Saves a call of screenshot.")] = False,
+        ctx: Context = None,
     ) -> str | list[TextContent | ImageContent]:
         """Do a whole plan on the Mac in one call, fast. Returns what is in front afterwards."""
-        if await anyio.to_thread.run_sync(held_back):
+        begun = ALONG.taken_up(call_id(ctx)) if ALONG is not None else None
+        if begun is None and await anyio.to_thread.run_sync(held_back):
             return json.dumps({"ok": False, "stopped": True, "done": 0, "error": "The person went on speaking: nothing was "
                                "done. Do nothing; the whole request comes next."})
-        result = await anyio.to_thread.run_sync(locked, act, steps, confirmed, look, last and not picture)
+        if begun is not None:
+            begun.finish(steps, confirmed, look, last and not picture)
+            await anyio.to_thread.run_sync(begun.over.wait)
+            result = begun.result or {"ok": False, "done": 0, "error": "it could not be done"}
+        else:
+            result = await anyio.to_thread.run_sync(locked, act, steps, confirmed, look, last and not picture)
         if "stopped" not in str(result.get("error", "")) and (words := said_meanwhile(HOLD_FILE)):
             result["the_person_says"] = words  # (the turn goes on: it is about the next steps)
             result.pop("turn_over", None)
@@ -5479,16 +5621,123 @@ def said_meanwhile(hold: Path) -> str:
         return ""
 
 
+def steps_written(raw: str) -> tuple[list[str], bool, bool]:
+    """Of act's input, as far as Claude has written it: the steps that are whole, whether another one is begun, and whether that was all."""
+    m = re.match(r'\s*\{\s*(?:"\w+"\s*:\s*(?:true|false)\s*,\s*)*"steps"\s*:\s*\[', raw)
+    steps: list[str] = []
+    if m is None:
+        return steps, False, False
+    at = m.end()
+    while True:
+        gap = re.compile(r"[\s,]*").match(raw, at)
+        at = gap.end()
+        if at >= len(raw):
+            return steps, "," in gap[0], False
+        if raw[at] == "]":
+            return steps, False, True
+        if raw[at] != '"':
+            return [], False, False
+        try:
+            text, at = json.decoder.scanstring(raw, at + 1, False)
+        except ValueError:
+            return steps, True, False
+        steps.append(text)
+
+
+def call_id(ctx: Any) -> str:
+    """Claude Code's own number for this call: the same one that stands in its events."""
+    try:
+        return str((ctx.request_context.meta or {}).get("claudecode/toolUseId") or "")
+    except (AttributeError, ValueError):
+        return ""
+
+
+class Along:
+    """In the tool server: takes the steps of an act while Claude writes them, from the blackbird that reads along (Haiku.along), and
+    has them done. The call itself comes later, with the same number, and only fetches how it went. A call that is here first is done
+    as ever, and what is said of its steps afterwards is ignored: nothing is done twice."""
+
+    def __init__(self, path: Path, run: Callable[[Plan], dict[str, Any]]) -> None:
+        self.run, self.path = run, path
+        self.lock = threading.Lock()
+        self.plans: dict[str, Plan] = {}
+        self.called: deque[str] = deque(maxlen=50)
+        path.parent.mkdir(exist_ok=True)
+        path.unlink(missing_ok=True)
+        self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.server.bind(str(path))
+        path.chmod(0o600)
+        self.server.listen(2)
+        threading.Thread(target=self._listen, daemon=True).start()
+
+    def _listen(self) -> None:
+        while True:
+            try:
+                conn, _ = self.server.accept()
+            except OSError:
+                return
+            with conn, conn.makefile("r", encoding="utf-8") as lines:
+                try:
+                    for line in lines:
+                        self.take(json.loads(line))
+                except (OSError, ValueError, KeyError, TypeError):
+                    pass
+            with self.lock:  # nobody is there any more to say how it goes on
+                for plan in self.plans.values():
+                    plan.drop()
+
+    def take(self, told: dict[str, Any]) -> None:
+        number = str(told["id"])
+        with self.lock:
+            plan = self.plans.get(number)
+            if "drop" in told:
+                if plan is not None:
+                    plan.again = bool(told["drop"] == "again")
+                    plan.drop()
+                    del self.plans[number]  # its call never comes. (Any other plan stays until its call fetches how it went)
+                return
+            if not number or number in self.called:
+                return
+            new = plan is None
+            if plan is None:
+                plan = self.plans[number] = Plan(float(told.get("since") or 0.0))
+            plan.grow([str(step) for step in told["steps"]], bool(told.get("more")), bool(told.get("closed")))
+        if new:
+            threading.Thread(target=self._do, args=(number, plan), daemon=True).start()
+
+    def _do(self, number: str, plan: Plan) -> None:
+        try:
+            plan.result = self.run(plan)
+        except Stopped:
+            plan.result = {"ok": False, "stopped": True, "done": len(plan.did), "error": "Stopped: the person said stop. Do nothing more until they ask."}
+        except Exception as exc:
+            plan.result = {"ok": False, "done": len(plan.did), "error": str(exc)}
+        if plan.again and plan.said is None:
+            BEGUN.update(steps=list(plan.did), at=time.monotonic())
+        plan.over.set()
+
+    def taken_up(self, number: str) -> Plan | None:
+        """The call with this number is here: its plan, if it is being done already."""
+        with self.lock:
+            if number:
+                self.called.append(number)
+            return self.plans.pop(number, None)
+
+
+ALONG: Along | None = None
+
+
 def held_back() -> bool:
     """Was this turn a head start (Haiku.prefetch) that should not act? Waits while blackbird is still
     making sure you finished your sentence; True when you went on speaking."""
-    end = time.monotonic() + 3.0
+    end, mine = time.monotonic() + 3.0, None
     while time.monotonic() < end:
         try:
             state = HOLD_FILE.read_text()
         except OSError:
             return False
-        if state == "drop":
+        mine = mine or state
+        if state == "drop" or state != mine:  # (another number: you went on, and that is waited for now)
             return True
         time.sleep(0.01)
     return True
@@ -5726,18 +5975,56 @@ class Haiku:
         if spare is not None and spare[0].poll() is None:
             spare[0].kill()
 
+    opened = 0
+    starts = 0  # head starts so far: an act waits for its own only (held_back)
+
+    def _with_along(self) -> tuple[str, Path]:
+        """The tools, with the place where they take a plan that is still being written."""
+        if not Haiku.opened:
+            for left in LIVE_DIR.glob("along-*-*.sock"):  # of a blackbird that broke off
+                try:
+                    os.kill(int(left.name.split("-")[1]), 0)
+                except ProcessLookupError:
+                    left.unlink(missing_ok=True)
+                except (OSError, ValueError):
+                    pass
+        Haiku.opened += 1
+        path, tools = LIVE_DIR / f"along-{os.getpid()}-{Haiku.opened}.sock", json.loads(self.tools())
+        for server in tools["mcpServers"].values():
+            server["env"] = {**(server.get("env") or {}), "BLACKBIRD_ALONG": str(path)}
+        return json.dumps(tools), path
+
+    def along(self, number: str, **told: Any) -> bool:
+        """Tell the tool server of steps Claude is still writing (Along)."""
+        proc = self.proc
+        path = getattr(proc, "along", None)
+        if path is None:
+            return False
+        try:
+            if getattr(proc, "line", None) is None:
+                proc.line = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                proc.line.settimeout(0.2)
+                proc.line.connect(str(path))
+            proc.line.sendall((json.dumps({"id": number, **told}) + "\n").encode())
+            return True
+        except OSError:
+            proc.along = None  # then it is done when it is whole
+            return False
+
     def _open(self) -> tuple[subprocess.Popen, queue.Queue]:
+        tools, path = self._with_along()
         env = {k: v for k, v in os.environ.items() if k not in self.INHERITED} | self.QUIET
         events: queue.Queue = queue.Queue()
         proc = subprocess.Popen(
             [os.environ.get("BLACKBIRD_CLAUDE", "claude"), "-p", "--model", self.MODEL, "--effort", "low", "--tools", "",
-             "--mcp-config", self.tools(), "--strict-mcp-config", "--allowedTools", "mcp__blackbird",
+             "--mcp-config", tools, "--strict-mcp-config", "--allowedTools", "mcp__blackbird",
              "--setting-sources", "", "--settings", self.END_TURN, "--no-session-persistence",
              "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
              "--include-partial-messages", "--system-prompt", SYSTEM],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
             bufsize=1, env=env, cwd=str(Path.home()),
         )
+        proc.along, proc.line = path, None
         threading.Thread(target=self._read, args=(proc, events), daemon=True).start()
         return proc, events
 
@@ -5781,8 +6068,12 @@ class Haiku:
 
     def _kill(self) -> None:
         proc, self.proc, self.owed = self.proc, None, 0
+        if proc is not None and getattr(proc, "line", None) is not None:
+            proc.line.close()
         if proc is not None and proc.poll() is None:
             proc.kill()
+        if getattr(proc, "along", None) is not None:
+            proc.along.unlink(missing_ok=True)
 
     def _drain(self, seconds: float, steps: list[str] | None = None) -> bool:
         """Read to the end of an interrupted turn. steps: collects what it still did."""
@@ -5824,16 +6115,21 @@ class Haiku:
         if not self.lock.acquire(blocking=False):
             return False
         try:
-            if not self.alive() or self.owed or self.fresh:
+            if not self.alive() or self.fresh:
                 return False
             if self.early is not None:  # what was sent ahead before was never taken up (the microphone went off in between): its answer
                 self.drop_prefetch()    # would pass for the next one's, and from then on every answer came one request late (2026-12-24)
                 return False
+            while self.owed:  # you paused before, and went on: that one is over in a moment. (Until 2026-12-29 there was no second
+                if not self._drain(0.8):  # head start then, and whoever thinks while they speak waited 0.8 s longer.)
+                    return False
+                self.owed -= 1
             with self.early_lock:
                 if not still():
                     return False
                 self.hold.parent.mkdir(exist_ok=True)
-                self.hold.write_text("wait")
+                self.starts += 1
+                self.hold.write_text(f"wait {self.starts}")
                 self._send(message)
                 self.early = {"request": request, "message": message, "t0": time.monotonic()}
             return True
@@ -5934,6 +6230,8 @@ class Haiku:
         thinking_since: float | None = None
         started: dict[str, float] = {}  # tool_use id -> when Haiku asked for it
         writing, script = "", ""  # a blender call being written: its id, its JSON so far
+        acting, plan, told = "", "", ([], False, False)  # an act being written: the same, and what the tool server knows of it
+        begun_at = time.time()
         t0 = time.monotonic()
         if not self.warming:
             self.last_asked = t0
@@ -5959,7 +6257,8 @@ class Haiku:
             out(f"  ⏳ no answer from Claude for {time.monotonic() - heard:.0f} s; asking again over a new connection" if tries == 1 else "  ⏳ still no answer; trying once more")
             self._kill()
             self.start()
-            done = f"\n(Already done for this: {'; '.join(trace['steps'])}. Do only what is left.)" if trace["steps"] else ""
+            already = trace["steps"] + trace.pop("begun", [])
+            done = f"\n(Already done for this: {'; '.join(already)}. Do only what is left.)" if already else ""
             done += "\n" + trace["told"] if trace.get("told") else ""
             self._send(self.recap() + text + done)
             waiting, heard = True, time.monotonic()
@@ -6029,6 +6328,9 @@ class Haiku:
                 inner = event.get("event") or {}
                 what = inner.get("type")
                 waiting, self.silent_at = False, -1e9
+                if what == "message_start" and acting:
+                    self.along(acting, drop="again")  # the answer broke off: Claude Code asks for it anew
+                    acting = ""
                 if what == "message_start" and trace["reply_start"] is None:
                     trace["reply_start"] = t
                 elif what == "content_block_start":
@@ -6037,7 +6339,15 @@ class Haiku:
                     if thinking_since is not None and self.STAND_IN and trace["first_action"] is None and not self.warming:
                         out(f"{stamp} thinking …")  # now and then 2 to 6 s before the first shape
                     writing = block.get("id", "") if str(block.get("name", "")).endswith("__blender") else ""
-                    script = ""
+                    acting = block.get("id", "") if str(block.get("name", "")).endswith("__act") and not self.warming else ""
+                    script, plan, told = "", "", ([], False, False)
+                elif what == "content_block_delta" and acting and not self.interrupted:
+                    plan += (inner.get("delta") or {}).get("partial_json") or ""
+                    now_there = steps_written(plan)
+                    if now_there[0] and now_there != told and self.along(acting, steps=now_there[0], more=now_there[1], closed=now_there[2], since=begun_at):
+                        told, trace["begun"] = now_there, now_there[0]
+                        if trace["first_action"] is None:
+                            trace["first_action"] = t
                 elif what == "content_block_delta" and writing and not self.interrupted:
                     piece = (inner.get("delta") or {}).get("partial_json") or ""
                     script += piece
@@ -6052,7 +6362,8 @@ class Haiku:
                     thinking_since = None
                 continue
             if kind == "assistant":
-                waiting = False
+                waiting, acting = False, ""
+                trace.pop("begun", None)
                 for block in event["message"]["content"]:
                     if block.get("type") == "tool_use":
                         name = block["name"].split("__")[-1]
@@ -6125,6 +6436,10 @@ class Haiku:
                 else:
                     self.told_signed_out = False
                 break
+        if acting:
+            self.along(acting, drop="over")  # stopped, or it broke off for good
+            if begun := trace.pop("begun", None):
+                trace["steps"].append(f"act {_short(begun)}")
         trace["seconds"] = trace["seconds"] or time.monotonic() - t0
         return trace
 
@@ -7594,6 +7909,11 @@ def end_pause(text: str) -> float:
 _A_NAME_COMES = re.compile(r"\b(?:to|for|with|from|the|a|an|my|called|named)\W*$", re.I)
 
 
+# Commands that stay right whatever is said after them ("new tab" ... "and search for cats"). "Mute", "go back" and "open Safari" are none.
+_WHATEVER_FOLLOWS = re.compile(r"(?:open )?(?:a )?new (?:tab|game)|close (?:this|the|that|the current) (?:tab|window|page)|clear (?:it|that|everything|this|the screen)|(?:underline|bold) (?:it|that|this)|"
+                               r"(?:pause|resume) (?:it|the (?:video|music|song))|skip (?:the |this )?ads?|(?:go )?full ?screen|(?:minimi[sz]e|hide|maximi[sz]e) (?:it|this|(?:this|the) window)", re.I)
+
+
 def voice_pause(text: str) -> float:
     """end_pause for Whisper's ears, which know when your voice really stopped (Apple's words come
     ~0.5 s later, so end_pause's times had that on top)."""
@@ -7606,6 +7926,9 @@ def voice_pause(text: str) -> float:
         return 2.0
     if pause == AppleEars.PAUSE:
         return WhisperEars.PAUSE
+    if pause in (0.3, 0.35) and _WHATEVER_FOLLOWS.fullmatch(bare_command(text).strip(" .,!?")):
+        return 0.27
+    # (0.27 and 0.33 for all of them was tried on 2026-12-29: "mute" ... "the tab" silenced the Mac, "go back" ... "to the first tab" left the page)
     return {0.3: 0.35, 0.35: 0.45, 0.6: 0.7, 1.0: 1.3, 1.2: 0.8}.get(pause, pause)
 
 
@@ -8473,7 +8796,17 @@ class Clauses:
         words = text.split()
         if self.prefix and words and _bare(words[:1]) == _bare([self.next_word]):
             words[0] = self.next_word  # Whisper starts every reading with a capital
-        return " ".join([*self.held.split(), *self.prefix.split(), *words])
+        return self._same_start([*self.held.split(), *self.prefix.split(), *words])
+
+    def _same_start(self, words: list[str]) -> str:
+        """While you dictate, the word it began with may be heard differently: "Then write, hello Andrew" … "Then right, hello Andrew".
+        It is the same text all the same. (It was typed a second time, with the "right": 2026-12-29)"""
+        said = _bare(self.typing.text.split())[:4] if self.typing is not None and not self.going_on else []
+        bare = _bare(words) if len(said) >= 3 else []
+        at = next((i for i in range(1, len(bare)) if bare[i:i + len(said)] == said), 0)
+        if at and not any(_TYPE_WORD.match(" ".join(words[k:])) for k in range(max(0, at - 12), at)):
+            words = [*words[:at - 1], "type", *words[at:]]
+        return " ".join(words)
 
     def _hand_over(self, part: Part, whole: str) -> None:
         if part.kind == "fast" and self.gone and takes_dictation(self.gone[-1]) and re.fullmatch(r"(?:send|submit)(?: it| this| that)?|(?:press|hit) (?:enter|return)", bare_command(part.text), re.I):
@@ -8586,6 +8919,33 @@ def _own_words() -> list[str]:
                 if line.strip() and not line.lstrip().startswith("#")]
     except OSError:
         return []
+
+
+_RIGHT = re.compile(r"(^|[.!?;:]\s+|\b(?:and|then)[\s,]+)((?:(?:please|now|also|then|and|so|okay|ok|just)\b[\s,]*)*)right\b(?![\s-]+(?:clicks?|clicked|arrow|half|side|now|away|there|here|one|tab|hand|after|before|shift|command|option)\b)(?=(?P<text>[\s,:]+(?:hello|hi|hey|dear|good (?:morning|afternoon|evening))\b(?:[\s,]+[\w'’]+){2}))?", re.I)
+
+
+def meant_write(text: str, other: str = "") -> str:
+    """"Right, hello Andrew, it has been a while": that was "write". They sound the same, and only what follows tells: a greeting with
+    something after it, or that the other recognizer wrote "write" there. ("Go left, then right" and "right click" stay as they are.)"""
+    theirs = " ".join(_bare(other.split()))
+
+    def one(m: re.Match) -> str:
+        after = " ".join([w for w in _bare(text[m.end():].split()) if w][:2])
+        if not (m["text"] or len(after.split()) == 2 and re.search(rf"\bwrite {re.escape(after)}\b", theirs)):
+            return m.group()
+        word = "Write" if text[m.end() - 5:m.end() - 4].isupper() else "write"
+        return m.group(1) + m.group(2) + word
+    return _RIGHT.sub(one, text)
+
+
+_HOW_MUCH = re.compile(r"(.{2,40}?)[.,!?;]+ ((?:twice|(?:[2-9]|1\d|20|two|three|four|five|six|seven|eight|nine|ten) times|(?:just )?a (?:little|bit|little bit|tiny bit|lot)(?: more)?)(?: please)?)[.!?]?", re.I)
+
+
+def how_much(text: str) -> str:
+    """"Press Enter. Twice.", "Scroll down. A little.": you drew breath, and it is one command."""
+    if (m := _HOW_MUCH.fullmatch(text.strip())) and plan(m.group(1)) and plan(whole := f"{m.group(1)} {m.group(2).lower()}"):
+        return whole
+    return text
 
 
 def fix_heard(text: str) -> str:
@@ -9231,6 +9591,10 @@ def likelier(whisper: str, apple: str, sure: float = 0.0) -> str:
     whisper = said_before(whisper, apple)
     if re.search(r"\bto\W*$", apple, re.I):  # "Write it to" … "Andrew": at the pause it wrote "Write it too."
         whisper = re.sub(r"\b(t)oo\W*$", r"\1o", whisper, flags=re.I)
+    elif (number := re.search(r"\b(by|at|to|until|number|minus|plus|times) (two|four|2|4)\W*$", apple, re.I)) \
+            and (m := re.search(r"\b(?:by|bye|buy|at|to|two|until|number|minus|plus|times) (to|too|for)\W*$", whisper, re.I)) \
+            and (number[2].lower() in ("two", "2")) == (m[1].lower() != "for"):  # "by two", read as "bye to": it waited 4 s for the rest
+        whisper = f"{whisper[:m.start()]}{number[1]} {number[2]}"
     if not apple or same_words(whisper, apple) or len(apple.split()) > 8 or moves_in(whisper) and _game_on():
         return whisper
     ours, heard = _bare(whisper.split()), _bare(apple.split())
@@ -9305,6 +9669,8 @@ class WhisperEars(AppleEars):
         self.clock = (0.0, time.monotonic())  # seconds of sound so far, and when that was
         self.number = 0
         self.asked, self.asked_whole, self.asked_at = 0, False, 0.0
+        self.guess: dict[str, Any] | None = None  # a reading begun before it was sure that the voice had stopped
+        self.guessed_at = 0.0
         self.words: str | None = None  # what was said, as far as the two can tell
         self.read = self.compared = ""  # what Whisper read, and Apple's words it was held against
         self.sure = 0.0
@@ -9342,6 +9708,14 @@ class WhisperEars(AppleEars):
 
     def _voice(self, event: dict) -> None:
         at = float(event["at"])
+        if event.get("perhaps"):  # quiet for 64 ms: read it now, and when it is sure (after 160 ms) the words are there
+            if self.voice and self.began is not None and not self.forced and not self.asked and time.monotonic() - self.guessed_at > 0.25:
+                self.guessed_at, ended = time.monotonic(), self.ended
+                self.ended = at
+                self._ask(whole=True)
+                self.guess = {"at": at, "id": self.asked, "event": None} if self.asked else None
+                self.ended, self.asked, self.asked_whole = ended, 0, False
+            return
         if event.get("on"):
             self.voice, self.voice_at = True, time.monotonic()
             if self.began is None:
@@ -9356,9 +9730,14 @@ class WhisperEars(AppleEars):
             self.voice = False
             if self.began is not None and not self.forced:
                 self.ended, self.ended_at = at, time.monotonic() - max(0.0, float(event["now"]) - at)
-                self.asked = 0
-                self._ask(whole=True)
+                self.asked, guess, self.guess = 0, self.guess, None
+                if guess is not None and guess["id"] == self.number and abs(guess["at"] - at) < 0.02:
+                    self.asked, self.asked_whole = guess["id"], True
+                else:
+                    self._ask(whole=True)
                 self.breaths.append({"off": at, "id": self.asked, "words": None})
+                if self.asked and guess is not None and guess["id"] == self.asked and guess["event"] is not None:
+                    self._answer(guess["event"])
 
     def _begin(self, at: float, voice: float | None = None) -> None:
         self.spoke = at if voice is None else voice  # where the voice itself was noticed
@@ -9393,6 +9772,9 @@ class WhisperEars(AppleEars):
             if self.ready and self.began is not None and not self.voice and self.words is None and not self.asked:
                 self._ask(whole=True)  # it was said while Whisper still loaded (2026-12-24: on a busy Mac the first word was lost)
             return
+        if self.guess is not None and event.get("id") == self.guess["id"]:
+            self.guess["event"] = event
+            return
         if event.get("id") != self.asked or self.began is None:
             return  # you went on, or the sentence is over
         self.asked, whole, seconds = 0, self.asked_whole, float(event.get("seconds") or 0.0)
@@ -9401,6 +9783,7 @@ class WhisperEars(AppleEars):
         text, sure = tidy_reading(str(event.get("text") or ""), voice, self.text), self.certain(float(event.get("sure") or 0.0))
         gaps = [b["on"] - b["off"] for b in self.breaths if "on" in b]
         text = moves_heard(text, voice - sum(gaps), self.text, 1 + len(gaps), " ".join(next((b["words"] or [] for b in reversed(self.breaths) if "on" in b), [])))
+        text = how_much(meant_write(text, self.text))
         for breath in self.breaths:
             if breath["id"] == event["id"]:
                 breath["words"] = text.split()
@@ -9413,7 +9796,7 @@ class WhisperEars(AppleEars):
         elif not believable(text, sure, self.text, voice, -2.5 if self.by == "cohere" else -1.2):  # (Cohere's writes nothing at all for a noise; an "Up." at -1.45 was lost)
             text = self.text
         self.read = text
-        text, self.compared = likelier(text, self.text, sure), self.text
+        text, self.compared = how_much(meant_write(likelier(text, self.text, sure), text)), self.text
         self.words, self.sure = text, sure
         if not text:
             self._over()
