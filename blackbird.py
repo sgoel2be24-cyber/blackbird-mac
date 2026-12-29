@@ -1043,31 +1043,6 @@ def _best_match(description: str, elements, enabled: bool = True) -> Spot | None
     return Spot(x, y, best.name, best.role, tuple(best.box))
 
 
-LOCATE_LIMIT = 8.0  # 2026-12-20: localdive's picture search once took 103 s on a page without the words
-
-
-def _locate_by_picture(description: str, limit: float) -> dict[str, Any]:
-    """localdive's own finder (it can ask the local vision model), given at most `limit` seconds."""
-    from localdive import api
-    answer: dict[str, Any] = {}
-
-    def run() -> None:
-        try:
-            answer.update(api.locate(description))
-        except Exception as exc:
-            answer.update(ok=False, error=str(exc))
-    worker = threading.Thread(target=run, daemon=True)
-    worker.start()
-    worker.join(limit)
-    if worker.is_alive():
-        return {"ok": False, "error": f"could not find {description!r} on screen "
-                                      f"(the picture search gave up after {limit:g} s); call look"}
-    if not answer.get("ok") and re.search(r"ollama|model server|\bmodel\b", f"{answer.get('error')} {answer.get('code')}", re.I):
-        # That finder needs Ollama, which nobody needs for blackbird: Claude had told people that Ollama cannot be reached.
-        return {"ok": False, "error": f"could not find {description!r} on screen; call look, or take a screenshot and click where it is"}
-    return answer
-
-
 READ_SOURCE = Path(__file__).resolve().with_name("blackbird-read.swift")
 READ_BIN = READ_SOURCE.with_suffix("")
 
@@ -1206,7 +1181,7 @@ def find_spot(description: str, wait: float | None = None, changed: bool = False
             tried = True
             if MAC.close_panel():
                 continue
-        if icon_called(description) is not None and time.monotonic() > end - (2.0 if MCP_MODE else 0.6):
+        if (icon_called(description) is not None or re.search(r"\w \W*(?:icon|symbol|logo)\W*$", description, re.I)) and time.monotonic() > end - (2.0 if MCP_MODE else 0.6):
             raise LookupError(f"could not find one {description!r} by its name: an icon says what it is only to the eye")
         untold, read = 0 if page_is_told() else untold + 1, False
         if untold > 1:  # (once is a page that is just loading)
@@ -1232,17 +1207,8 @@ def find_spot(description: str, wait: float | None = None, changed: bool = False
         spot = sounds_like(description, elements)
     if spot is not None:
         return spot
-    if not MCP_MODE or changed:  # 19:33: "press cancel" spent 10 s here before Haiku got it
-        raise LookupError(f"could not find {description!r} on screen")
-    found = _locate_by_picture(description, LOCATE_LIMIT)
-    same_app()
-    if found.get("ok"):
-        name = str(found.get("note") or description)
-        if not set(plain_words(name)) & (set(plain_words(description)) - _NO_NAME):  # 2026-12-22: "Sign up" was gone, it pointed at "New Tab"
-            raise LookupError(f"could not find {description!r} on screen, and nothing was clicked. The nearest thing the "
-                              f"picture search found is {name!r}: click that by its name only if it is what you mean")
-        return Spot(int(found["x"]), int(found["y"]), name)
-    raise LookupError(found.get("error") or f"could not find {description!r} on screen")
+    # (Claude gets a picture with this, where what has no name has a number. Until 2026-12-29 localdive's own picture search came first: up to 12 s, and it never found a thing.)
+    raise LookupError(f"could not find {description!r} on screen")
 
 
 ORDINALS = {"first": 1, "1st": 1, "top": 1, "one": 1, "second": 2, "2nd": 2, "two": 2, "third": 3,
@@ -2242,13 +2208,15 @@ def moves_in(text: str) -> list[tuple[str, int, int]]:
     return [(m.group(1), a, b) for w, a, b in words if (m := re.fullmatch(r"(left|right|up|down)(?:wards?)?", w))]
 
 
-def moves_heard(text: str, seconds: float, other: str = "", bursts: int = 1) -> str:
+def moves_heard(text: str, seconds: float, other: str = "", bursts: int = 1, before: str = "") -> str:
     """In a game: Whisper, told to expect single moves, hears each of them right but writes a short one twice ("Down. Down."). The voice
-    lasted long enough for so many and no more (seconds: without the pauses; bursts: how often it began, each time at least one move)."""
+    lasted long enough for so many and no more (seconds: without the pauses; bursts: how often it began, each time at least one move; before: what was read before the last of them)."""
     if len(text.split()) > 12 or not (other or text) or not _game_on():
         return text
     most = max(1, bursts, int(seconds / 0.4 + 0.2))
     moves = moves_in(text)[:most] or (moves_in(other)[-most:] if len(text.split()) <= 2 else [])  # (Apple's words may begin with the move before)
+    if 0 < len(moves) < bursts and len(known := moves_in(before)) == bursts - 1:  # "Up." … "left", and of the two together it read only "Left."
+        moves = known + moves[-1:]
     if 0 < len(moves) < bursts and (theirs := moves_in(other)[-bursts:]):  # two words with a pause between them, and Whisper read only the last
         if len(theirs) == bursts and moves[-1][0] in [m[0] for m in theirs]:
             moves = theirs
@@ -7623,6 +7591,9 @@ def end_pause(text: str) -> float:
     return 0.35
 
 
+_A_NAME_COMES = re.compile(r"\b(?:to|for|with|from|the|a|an|my|called|named)\W*$", re.I)
+
+
 def voice_pause(text: str) -> float:
     """end_pause for Whisper's ears, which know when your voice really stopped (Apple's words come
     ~0.5 s later, so end_pause's times had that on top)."""
@@ -7631,6 +7602,8 @@ def voice_pause(text: str) -> float:
     if fixed_request(text) or yes_or_no(text) is not None or _HUSH.fullmatch(bare_command(text)):
         return 0.15
     pause = end_pause(text)
+    if pause == AppleEars.PAUSE and _A_NAME_COMES.search(text) and unfinished(text):  # "Send a message to" … "Miguel": read alone, the name was "M again."
+        return 2.0
     if pause == AppleEars.PAUSE:
         return WhisperEars.PAUSE
     return {0.3: 0.35, 0.35: 0.45, 0.6: 0.7, 1.0: 1.3, 1.2: 0.8}.get(pause, pause)
@@ -7660,6 +7633,9 @@ def meant_for_me(text: str) -> bool:
 TYPED: dict[str, Any] = {"text": "", "at": 0.0, "app": ""}
 """The last text typed for you, while nothing else has happened since: the next sentence may go on
 from it."""
+WROTE: dict[str, Any] = {"text": "", "at": 0.0, "app": "", "sent": False}
+"""The last text typed for you, whatever has happened since: the "that" of "why did you type that?". (TYPED is empty after any
+other step, so Claude did not know what they meant and asked.)"""
 _THEN = re.compile(r"\b(?:then|after that|afterwards)\b\W*$", re.I)
 _TRAILS = re.compile(r"\b(?:and|then|or|to|the|a|an|for|with|of|in|on|my|at|from|about|basically|is|are|was|were|that|"
                      r"which|who|want|like|because|so|if|but|also|i|we|(?<!are )(?<!to )(?<!for )(?<!with )(?<!see )(?<!love )(?<!thank )you|they|it's|by|as|into|than|will|can|have|"
@@ -7669,9 +7645,14 @@ _ABOUT_TEXT = re.compile(r"(?:(?:that(?:'s| is| was)|this is|it(?:'s| is)) (?:wr
                          r"good (?:night|job)|gn\b|hello$|hey\b|(?:the|this|that) (?:last|first|next) )", re.I)
 
 
-def typed(text: str) -> None:
+def wrote(text: str, sent: bool = False) -> None:
     window = D.target()
-    TYPED.update(text=text, at=time.monotonic(), app=window.app if window is not None else "", left="")
+    WROTE.update(text=text, at=time.monotonic(), app=window.app if window is not None else "", sent=sent)
+
+
+def typed(text: str) -> None:
+    wrote(text)
+    TYPED.update(text=text, at=time.monotonic(), app=WROTE["app"], left="")
 
 
 def in_own_words(request: str, wrote: str) -> bool:
@@ -7780,9 +7761,17 @@ def about_typing(sentence: str) -> bool:
 
 def typing_note(ask: str) -> str:
     """For Claude: what stands in the field from the dictation this may be about."""
-    if not about_typing(ask) or not TYPED["text"] or time.monotonic() - TYPED["at"] > 90:
+    if not about_typing(ask):
         return ""
-    return (f"(They are dictating into {TYPED['app'] or 'the field in front'}, and this has been typed so far: {TYPED['text'][-600:]!r}. Then they said {ask!r}. Were they speaking to you about the typing? Then put the text right "
+    if not TYPED["text"] or time.monotonic() - TYPED["at"] > 90:
+        ago = time.monotonic() - WROTE["at"]
+        if not WROTE["text"] or ago > 600:
+            return ""
+        return (f"({f'{ago:.0f} seconds' if ago < 100 else f'{ago / 60:.0f} minutes'} ago you typed {WROTE['text'][-600:]!r} into {WROTE['app'] or 'the field in front'}"
+                f"{' and pressed Enter' if WROTE['sent'] else ''}. They mean that, and it is not what they wanted. Put it right at once, without asking: if it still stands there, take out what they did not want "
+                "(select last \"...\", then press backspace), nothing else of the text, or put in its place what they say they meant, with last=true and without a word. "
+                "Only if it has been sent or is gone: say in a few words what you had heard.)\n")
+    return (f"(They are dictating into {TYPED['app'] or 'the field in front'}, and this has been typed so far: {TYPED['text'][-600:]!r}. Then they said {ask!r}. Were they speaking to you about the typing? Then put the text right at once, without asking "
             "(select last \"...\", then type or press backspace) or stop, with last=true and without a word. Or is it one more sentence for whoever the text is for? Then type it, exactly so, after a blank.)\n")
 _NEW_LINE = re.compile(r"(?:new|next) (?:line|paragraph)", re.I)
 _STOP_DICTATION = re.compile(rf"(?:^|[.!?,;]\s*|\b(?:and|then|now|okay|ok|please)[\s,]+){_END_IT}\W*$", re.I)
@@ -8677,7 +8666,7 @@ def expected_names(seconds: float) -> list[str]:
     or two. (Without the names, 16 of 36 unusual ones were right, with them 26; Whisper with its prompt: 23. Short commands
     58 of 72, with them 64; 2026-12-28.) Never what sends, types, deletes or says yes."""
     if _game_on():
-        return _SAID_IN_GAMES
+        return _SAID_IN_GAMES + ["?Up"] * (seconds < 0.6)  # (said alone, it is written "Oh." or "Huh." more often than not; blackbird-hear compares)
     names = [*context_words(), "Blender", *_names_on_screen()[:80], *(_SAID_SHORT if seconds < 1.2 else [])]
     return [name for name in dict.fromkeys(names) if not set(_bare(name.split())) & _NEVER_EXPECTED]
 
@@ -9240,6 +9229,8 @@ def likelier(whisper: str, apple: str, sure: float = 0.0) -> str:
     Or Whisper got only a piece of it ("it." of "yes close it", said over blackbird's own voice), or was guessing
     (-1.94: "Open the new throne", where Apple had "open Google Chrome"; both 2026-12-23)."""
     whisper = said_before(whisper, apple)
+    if re.search(r"\bto\W*$", apple, re.I):  # "Write it to" … "Andrew": at the pause it wrote "Write it too."
+        whisper = re.sub(r"\b(t)oo\W*$", r"\1o", whisper, flags=re.I)
     if not apple or same_words(whisper, apple) or len(apple.split()) > 8 or moves_in(whisper) and _game_on():
         return whisper
     ours, heard = _bare(whisper.split()), _bare(apple.split())
@@ -9258,13 +9249,13 @@ def likelier(whisper: str, apple: str, sure: float = 0.0) -> str:
     return apple if alike >= 0.6 else whisper
 
 
-def believable(text: str, sure: float, apple: str, seconds: float) -> bool:
+def believable(text: str, sure: float, apple: str, seconds: float, move: float = -1.2) -> bool:
     """Is this what you said, or what Whisper makes of a noise? apple: Apple's words for the same
-    sound; sure: Whisper's own average certainty (0 certain; right answers were above -0.45)."""
+    sound; sure: Whisper's own average certainty (0 certain; right answers were above -0.45); move: what is enough for a move in a game."""
     words = _bare(text.split())
     if not any(words):
         return False
-    if set(words) & set(_bare(apple.split())) or sure > -1.2 and seconds >= 0.15 and moves_in(text) and _game_on():
+    if set(words) & set(_bare(apple.split())) or sure > move and seconds >= 0.15 and moves_in(text) and _game_on():
         return True
     if " ".join(words) in _PHANTOM or not apple and words[0] in _FILLER and len(words) == 1:  # "The."
         return False
@@ -9409,7 +9400,7 @@ class WhisperEars(AppleEars):
         voice = max(0.0, self.ended - self.spoke) if whole else seconds
         text, sure = tidy_reading(str(event.get("text") or ""), voice, self.text), self.certain(float(event.get("sure") or 0.0))
         gaps = [b["on"] - b["off"] for b in self.breaths if "on" in b]
-        text = moves_heard(text, voice - sum(gaps), self.text, 1 + len(gaps))
+        text = moves_heard(text, voice - sum(gaps), self.text, 1 + len(gaps), " ".join(next((b["words"] or [] for b in reversed(self.breaths) if "on" in b), [])))
         for breath in self.breaths:
             if breath["id"] == event["id"]:
                 breath["words"] = text.split()
@@ -9419,7 +9410,7 @@ class WhisperEars(AppleEars):
             return
         if self.stray and not set(_bare(text.split())) & set(_bare(self.text.split())):
             text = ""  # no voice, and the two do not agree: nothing was said
-        elif not believable(text, sure, self.text, voice):
+        elif not believable(text, sure, self.text, voice, -2.5 if self.by == "cohere" else -1.2):  # (Cohere's writes nothing at all for a noise; an "Up." at -1.45 was lost)
             text = self.text
         self.read = text
         text, self.compared = likelier(text, self.text, sure), self.text
@@ -10829,7 +10820,7 @@ class Live:
                 self.offer = "send it"
                 return "I typed it. Shall I send it?"
             run_fast([_press(["enter"])] if then == "enter" else parse("send it"), self.printer.line)
-            TYPED["text"] = ""
+            TYPED["text"], WROTE["sent"] = "", True
         return None
 
     _ON_AND_ON = re.compile(r"\b(?:next|previous|back|forward|more|skip|plus|minus|up|down|add|like|load|continue|ok|okay|yes|refresh|[+-])\b|\d", re.I)
@@ -11242,6 +11233,8 @@ def run_fast(steps: list[Step], out=print) -> str | None:
         if step.kind == "type" and not step.data[1]:
             typed(step.data[0])
         else:
+            if step.kind == "type":
+                wrote(step.data[0], sent=True)
             TYPED["text"] = ""
         at = time.monotonic() - t0
         out(Said(f"  \033[2m{at:5.2f}s\033[0m  ⚡ {step.label}", kind="step", who="instant", at=round(at, 2), text=step.label))
@@ -11447,11 +11440,15 @@ def main() -> None:
         did = any(str(step).startswith(("act", "blender")) for step in trace.get("steps") or [])  # ("Typed the title.": no answer to write on the screen)
         remember(any(" pen " in f" {str(step)}" for step in (trace.get("steps") or [])[-1:]), None if did and not asks_you(trace.get("reply")) else trace.get("reply"))
         steps_done = trace.get("last_steps") or [""]
-        wrote = re.match(r"type (.+)$", str(steps_done[-1]).strip(), re.I | re.S)
-        if trace.get("ok") and wrote and not re.search(r"(?:press|hit) (?:enter|return)$", wrote.group(1), re.I) and in_own_words(request, wrote.group(1)):
-            typed(wrote.group(1))  # your next sentence may go on from it
-        elif trace.get("tools"):
-            TYPED["text"] = ""
+        texts = [re.match(r"type (.+?)((?:,? and|,)? (?:press|hit) (?:enter|return))?$", str(step).strip(), re.I | re.S) for step in steps_done]
+        last_text = next((m for m in reversed(texts) if m), None)
+        if trace.get("ok") and texts[-1] and not texts[-1].group(2) and in_own_words(request, texts[-1].group(1)):
+            typed(texts[-1].group(1))  # your next sentence may go on from it
+        else:
+            if last_text and trace.get("ok"):
+                wrote(last_text.group(1), sent=bool(last_text.group(2)))
+            if trace.get("tools"):
+                TYPED["text"] = ""
         return None if trace.get("stopped") else trace.get("reply") or None
 
     def ahead(request: str, extra: str = "") -> str:

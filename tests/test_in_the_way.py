@@ -190,9 +190,9 @@ print("gone after a pop-up was answered")
 page = use(Page(field("Workspace name", (100, 100, 200, 30))))
 def onward(_): page.area.children[:] = []; [page.area.add(b) for b in (button("Create", APPLY), button("Region", (100, 300, 90, 30)))]
 dialog(page, "Allow notifications?", "Don't allow", then=onward); shown(page)
-sd.MCP_MODE, quiet, searched = True, sd.LIVE.quiet, []; sd.LIVE.quiet = lambda pid, seconds: True; sd._locate_by_picture = lambda *a: searched.append(a) or {}; mac.close_panel = lambda: False; sd.read_spot = lambda d: None
+sd.MCP_MODE, quiet = True, sd.LIVE.quiet; sd.LIVE.quiet = lambda pid, seconds: True; mac.close_panel = lambda: False; sd.read_spot = lambda d: None
 t = time.monotonic(); got = sd.act(["click Don't allow", "click Next"]); took = time.monotonic() - t
-check("it says at once what the page shows now", not got["ok"] and got["done"] == 1 and '"Create"' in got.get("on_screen_now", "") and took < 0.8 and not searched, (took, searched, got))
+check("it says at once what the page shows now", not got["ok"] and got["done"] == 1 and '"Create"' in got.get("on_screen_now", "") and took < 0.8, (took, got))
 sd.MCP_MODE, sd.LIVE.quiet = False, quiet
 
 print("once is enough")
@@ -210,13 +210,13 @@ page, count = form("Save"); page.area.children[0].on = lambda: (count.append(1),
 sd.act(["click Save"], last=True); check("a second Save that came up is another button", len(page.clicks) == clicks + 1, page.clicks)
 page, count = form(); page.area.children[0].on = lambda: count.append(1); sd.act(["click Apply"]); sd.act(["click Apply"], last=True); check("nothing showed that it worked: it is pressed again", count == [1, 1], count)
 
-print("what the picture search points at")
+print("what is not there")
 page = use(Page(button("New Tab", APPLY))); shown(page); sd.MCP_MODE = True; sd.read_spot = lambda d: None
-sd._locate_by_picture = lambda d, limit: {"ok": True, "x": 150, "y": 415, "note": "New Tab"}
-got = sd.act(["click Sign up"]); check("something with another name is not clicked", not got["ok"] and page.clicks == [] and "New Tab" in got["error"], (got, page.clicks))
-got = sd.act(["click the sign up button"]); check("... nor one that only shares the word button", not got["ok"] and page.clicks == [], got)
-sd._locate_by_picture = lambda d, limit: {"ok": True, "x": 150, "y": 415, "note": "Sign up now"}
-got = sd.act(["click Sign up"]); check("the thing itself is", got["ok"] and page.clicks == ["New Tab"], (got, page.clicks))
+t = time.monotonic(); got = sd.act(["click Sign up"]); took = time.monotonic() - t
+check("something with another name is not clicked", not got["ok"] and page.clicks == [] and "could not find" in got["error"], (got, page.clicks))
+check("... and no other program is asked where it might be (12 s, 2026-12-29)", took < 3.2, took)
+t = time.monotonic(); got = sd.act(["click the battery icon"]); took = time.monotonic() - t
+check("an icon that has no such name: half a second, then the picture", not got["ok"] and "could not find" in got["error"] and page.clicks == [] and took < 1.2, (took, got))
 sd.MCP_MODE = False
 
 print("a look in the same call")

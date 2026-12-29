@@ -192,7 +192,6 @@ def install(sd, port: int):
     sd.live_shot, sd.may_control, sd.screen_locked, sd.focused_pid, sd.wait_keyboard = shot, lambda: True, lambda: False, lambda: PID, lambda *a: True
     for name in ("mac_notification", "prepare_browsers", "warm_reader", "read_spot"):
         setattr(sd, name, lambda *a, **k: None)
-    sd._locate_by_picture = lambda *a, **k: {"ok": False, "error": "nothing like that is on the page"}
     sd.LIVE = SimpleNamespace(alive=lambda: True, quiet=lambda pid, s: time.time() - moved["t"] >= s or True, changed_since=lambda pid, t: True, app=lambda pid: {}, get=lambda: {"screen": True})
     M.dialog = M.cover = lambda *a, **k: None
     M.view, M.close_panel, M.tooltip, M.menu_open, M.quitting, M.read_ahead = lambda: "", lambda: False, lambda *a: "", lambda pid: False, lambda: False, lambda *a: None

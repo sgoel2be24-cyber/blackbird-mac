@@ -58,7 +58,7 @@ check("a text on the page is no button", near("Fix body", "Fix both", role="text
 screen[:] = [E("button", "Fix both", 200, 300)]
 t = time.monotonic(); spot = sd.find_spot("Fix body", wait=0.0); check("found by a click", spot.name == "Fix both", spot)
 screen[:] = [E("button", "Fix both"), E("button", "Fix body")]; check("the very name comes first", sd.find_spot("Fix body", wait=0.0).name == "Fix body")
-sd.MCP_MODE = True; screen[:] = [E("button", "Fix both")]; sd._locate_by_picture = lambda *a: {"ok": False}
+sd.MCP_MODE = True; screen[:] = [E("button", "Fix both")]
 try: sd.find_spot("Fix body", wait=0.0); check("Haiku's own clicks are never guessed", False)
 except LookupError: check("Haiku's own clicks are never guessed", True)
 sd.MCP_MODE = False

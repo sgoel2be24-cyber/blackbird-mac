@@ -121,6 +121,12 @@ MAC.front = window("Claude", "Claude", 9, 3); got = parts("Type hello Sam. Now s
 sd.TYPED.update(text="Hello Sam, see you at ate", at=time.monotonic(), app="Notes"); note = sd.typing_note("that's not what I said")
 check("Claude is told what stands there", "see you at ate" in note and "Notes" in note, note)
 check("... only when it is about that", sd.typing_note("open safari") == ""); sd.TYPED["at"] -= 200; check("... and not much later", sd.typing_note("that's not what I said") == "")
+front = sd.D.target; sd.D.__class__.target, kept = (lambda *a, **k: type("W", (), {"app": "Notes", "pid": 1})()), sd.D.__class__.target
+sd.typed("See you there at ate"); sd.TYPED["text"] = ""; note = sd.typing_note("Why did you type that?")  # (a click came after it)
+check("“Why did you type that?” two clicks later: Claude is told what, where, and to put it right without asking", "See you there at ate" in note and "Notes" in note and "without asking" in note and "Enter" not in note, note)
+check("... nothing is said of it for any other request", sd.typing_note("open safari") == "" and sd.typing_note("click the second one") == "")
+sd.wrote("hello Sam", sent=True); note = sd.typing_note("I didn't say that"); check("... what was sent is told as sent", "'hello Sam'" in note and "pressed Enter" in note, note)
+sd.WROTE["at"] -= 700; check("... and after ten minutes it is forgotten", sd.typing_note("Why did you type that?") == ""); sd.D.__class__.target = kept
 
 # ---- icons that have a name, though not the one people use
 def page(*names): return [el("button", n, (40, 40 * i, 36, 36), i) for i, n in enumerate(names, 1)]

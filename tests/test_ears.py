@@ -133,6 +133,9 @@ if HALF == "pretend":
                        ("upload it to the cloud", "upload it to the cloud"), ("search cloud storage", "search cloud storage"), ("Click on Donut. Safe", "Click on don't save"), ("click on don't sail", "click on don't save"),
                        ("don't say that", "don't say that"), ("search YouTube for Gotham Chase", "search YouTube for Gotham Chess" if "Gotham Chess" in sd._own_words() else "search YouTube for Gotham Chase")]:
         check(f"{said!r} → {want!r}", sd.fix_heard(said) == want, sd.fix_heard(said))
+    for text in ("Draft an email to", "Send a message to", "Write it to", "call it the"): check(f"{text!r}: a name comes, it waits {sd.voice_pause(text)} s", sd.voice_pause(text) == 2.0)
+    for text in ("what are you looking for", "scroll down and", "go back to the page I came from"): check(f"{text!r} waits no longer than before", sd.voice_pause(text) <= 1.1, sd.voice_pause(text))
+    check("a “to” before a pause is no “too”", sd.likelier("Write it too.", "Write it to") == "Write it to" and sd.likelier("I want that too.", "I want that too") == "I want that too." and sd.likelier("Write it too.", "") == "Write it too.")
     for text in ("stop", "yes", "no"): check(f"{text!r} waits {sd.voice_pause(text)} s", sd.voice_pause(text) <= 0.2)
     for whisper, apple, want in [("Choose Blender.", "close blender", "close blender"), ("Know that.", "undo that", "undo that"), ("Draw a cat.", "scroll down", "Draw a cat."),
                                  ("Scroll down.", "scroll town", "Scroll down."), ("Sand it.", "send it", "Sand it."), ("Close the foot tab.", "", "Close the foot tab.")]:
@@ -265,6 +268,11 @@ elif sd.whisper_ready() and sd.listen_binary():
             subprocess.run(["say", "-v", "Tara", "-o", str(clip), "--data-format=LEI16@16000", "Open Figma"], check=True)
             with wave.open(str(clip)) as w: sound = [x / 32768 for x in array.array("h", w.readframes(w.getnframes()))]
             check("a name on the screen is spelled as it stands there", "Figma" in (text := read(sound, ["Inbox", "Figma", "Drafts"])["text"]), text)
+            game, sd._game_on = sd._game_on, lambda: True; short = sd.expected_names(0.3); heard = {}
+            for word in ("up", "left", "down", "oh", "yeah", "okay"):
+                subprocess.run(["say", "-v", "Tara", "-o", str(clip), "--data-format=LEI16@16000", word], check=True)
+                with wave.open(str(clip)) as w: heard[word] = read([0.0] * 4000 + [x * 0.3 / 32768 for x in array.array("h", w.readframes(w.getnframes()))] + [0.0] * 4000, short)["text"].strip(".!").lower()
+            check("in a game “up” said alone is “Up.” (it was “I'll go.”), and “oh”, “yeah” and “okay” stay what they are", {w: [m for m, _, _ in sd.moves_in(text)] for w, text in heard.items()} == {"up": ["up"], "left": ["left"], "down": ["down"], "oh": [], "yeah": [], "okay": []}, heard); sd._game_on = game
             long = [0.0] * 8000
             for _ in range(6):
                 with wave.open(str(joined)) as w: long += [x / 32768 for x in array.array("h", w.readframes(w.getnframes()))]

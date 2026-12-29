@@ -124,7 +124,9 @@ VOICES = {"Go ten more.": "Samantha"}  # (said by the other voice, even Apple's 
 
 def record(text: str) -> Path:
     file = OUT / "say" / (re.sub(r"\W+", "_", text)[:60] + f"_{abs(hash(text)) % 9999}.wav")
-    subprocess.run(["say", "-v", VOICES.get(text, "Aman"), "-o", str(file), "--data-format=LEI16@16000", text], check=True)
+    size = -1
+    while size != (size := file.stat().st_size if file.exists() else 0) or not size:  # twice the same length: `say` once left out the end ("Write it to A", 2026-12-29)
+        subprocess.run(["say", "-v", VOICES.get(text, "Aman"), "-o", str(file), "--data-format=LEI16@16000", text], check=True)
     return file
 
 

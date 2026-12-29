@@ -3,6 +3,7 @@
 // blackbird-hear <text.gguf> <mmproj.gguf> loads the model and writes {"ready":true,"ms":…}. Then, for each request on
 // standard input (two little-endian 32-bit counts: samples, and bytes of expected names; the names, one per
 // line; the samples, 16 kHz mono floats) it writes one line: {"text":"…","sure":-0.05,"least":-0.4,"ms":45}
+//   A name written "?Up" is not expected: it is what may have been said when the answer is none of the other names (see instead).
 //   sure: how certain the model was on average (0 is certain), least: of its least certain word piece.
 // It ends when standard input closes.
 //
@@ -13,6 +14,7 @@
 #include "mtmd-helper.h"
 #include "ggml-backend.h"
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -25,6 +27,8 @@
 
 static const int WIDTH = 4;           // ways to write a sentence down that are kept side by side
 static const double FAVOUR = 2.0;  // for each piece of a name it may hear: 1 changes little, 4 bends other sentences (394 recordings, 2026-12-28)
+static const double LIKELY = 8.0;  // so much less likely than its first answer a "?" name may be. "Up" said alone it writes as "Oh." or "Huh." (15 of 24
+                                   // recordings), but was never further off than that; for "oh", "yeah", "no", "okay", "wow" it always was (2026-12-29)
 
 static double now() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 static void quiet(enum ggml_log_level, const char *, void *) {}
@@ -81,11 +85,18 @@ struct Hear {
     /// back when it leaves the branch before its end.
     struct Branch { std::map<llama_token, int> next; bool whole = false; };
     std::vector<Branch> tree;
+    std::vector<std::string> known;  // the names themselves
+    std::string perhaps;             // the one with the question mark
+    bool only = false;               // write down that one, if the sound allows it at all
+    double told = 0;                 // how likely the last answer was
 
     void expect(const std::string & names) {
         tree.assign(1, {});
+        known.clear(); perhaps.clear();
         for (size_t at = 0; at < names.size();) {
             size_t end = std::min(names.find('\n', at), names.size());
+            if (names[at] == '?') { perhaps = names.substr(at + 1, end - at - 1); at = end + 1; continue; }
+            known.push_back(names.substr(at, end - at));
             llama_token pieces[64];
             int n = llama_tokenize(vocab, names.data() + at, int(end - at), pieces, 64, false, false);
             int node = 0;
@@ -105,7 +116,7 @@ struct Hear {
         std::vector<llama_token> pieces;
         double told = 0, least = 0, favour = 0, owed = 0;  // owed: the part of the favour that is lost if the name breaks off
         int node = 0;
-        bool over = false;
+        bool over = false, named = false;
         double worth() const { return told + favour; }
     };
 
@@ -148,6 +159,7 @@ struct Hear {
         if (!fine) return "";
         const int size = llama_vocab_n_tokens(vocab), most = int(audio.size() / 16000.0 * 9) + 16;
         const int width = tree.size() > 1 ? WIDTH : 1;
+        const double favour = only ? 40 : FAVOUR;
         std::vector<Line> lines(1), over;
         std::vector<int> row(1, -1);  // where each line's logits are
         int bank = 0;                 // the lines live in sequences bank … bank + width - 1
@@ -185,9 +197,9 @@ struct Hear {
                             line.favour -= line.owed; line.owed = 0; line.node = 0;
                             next = tree[0].next.find(piece);
                         }
-                        if (!line.over && next != tree[line.node].next.end()) {
-                            line.node = next->second; line.favour += FAVOUR; line.owed += FAVOUR;
-                            if (tree[line.node].whole) line.owed = 0;
+                        if (!line.over && next != tree[line.node].next.end() && !(only && line.named)) {
+                            line.node = next->second; line.favour += favour; line.owed += favour;
+                            if (tree[line.node].whole) { line.owed = 0; line.named = true; }
                         }
                     }
                     nexts.push_back({ line.worth(), i, piece, std::move(line) });
@@ -212,7 +224,7 @@ struct Hear {
             lines = std::move(fresh);
             double best = -1e9;
             for (auto & line : over) best = std::max(best, line.worth());
-            if (lines.empty() || (!over.empty() && best >= lines[0].worth() + (tree.size() > 1 ? FAVOUR : 0))) break;
+            if (lines.empty() || (!over.empty() && best >= lines[0].worth() + (tree.size() > 1 ? favour : 0))) break;
             if (llama_decode(context, batch) != 0) break;
         }
         llama_batch_free(batch);
@@ -226,9 +238,31 @@ struct Hear {
         }
         // A name it was told to expect is less of a guess than the sound alone says.
         sure = std::min(0.0, line.told + line.favour / 2) / double(line.pieces.size() + 1);
-        least = line.least;
+        least = line.least; told = line.told;
         size_t from = words.find_first_not_of(" \n\t"), to = words.find_last_not_of(" \n\t");
         return from == std::string::npos ? "" : words.substr(from, to - from + 1);
+    }
+
+    static std::string plain(const std::string & s) {
+        std::string out;
+        for (unsigned char c : s) if (std::isalnum(c) || c == ' ' || c >= 128) out += char(std::tolower(c));
+        return out;
+    }
+
+    /// Was it perhaps the name with the question mark? Only when the answer is none of the others, or one it was unsure of and only
+    /// just preferred: 8 of 96 times "up" came out as "Stop.", never by more than 2; for a real "stop" it was never close (2026-12-29).
+    bool instead(const std::vector<float> & audio, const std::string & words) {
+        if (perhaps.empty() || words.empty()) return false;
+        const double first = told;
+        double far = LIKELY;
+        for (auto & name : known) if (plain(name) == plain(words)) { if (first > -0.7) return false; far = 3.0; }
+        const std::string name = perhaps;
+        double sure, least;
+        expect(name);
+        only = true;
+        const std::string other = read(audio, sure, least);
+        only = false;
+        return plain(other) == plain(name) && first - told <= far;
     }
 };
 
@@ -268,6 +302,7 @@ int main(int argc, char ** argv) {
             if (part.size() < 17600) part.resize(17600, 0.f);
             double s = 0, l = 0;
             std::string more = loudest > 1e-4f ? hear.read(part, s, l) : "";  // (of nothing at all it makes "So, uh,")
+            if (at == 0 && cut == audio.size() && !hear.perhaps.empty()) { const std::string name = hear.perhaps; if (hear.instead(part, more)) more = name + "."; }
             words += (words.empty() || more.empty() ? "" : " ") + more;
             sure += s * double(cut) / double(std::max<size_t>(audio.size(), 1));
             least = std::min(least, l);
