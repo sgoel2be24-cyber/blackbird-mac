@@ -56,6 +56,7 @@ OpenAI's Skydive (December 2026), and runs on Apple silicon Macs.
 | `blackbird-memory.py` | The history, which keeps everything, the search through it, what you told it to remember, and where you left off: what a new conversation with Claude is told first |
 | `blackbird-notice.py` | Notices when blackbird got you wrong: you say it again, correct it, it could not do it, or it is slow each time. Keeps no words, only when |
 | `blackbird-update.py` | Newer versions: looks for one, installs it on your click, puts the old one back when the new one does not run |
+| `blackbird-check.py` | What holds blackbird back on this Mac: a missing speech model, an app macOS keeps from it, Haiku standing in for Sonnet |
 | `blackbird-learn.py` | Learns small things once a day: names it hears wrong, short requests that are always done the same way, habits |
 | `blackbird-pen.py`, `blackbird-pen.swift` | The pen: words, circles, arrows, lists and clock hands on top of the screen, and drawings for Excalidraw |
 | `window/` | What the panel shows (plain HTML, CSS and JavaScript). Changes here need no new app |
@@ -105,6 +106,10 @@ If something went wrong, paste it again or run `~/.local/share/blackbird/bin/set
 window; one click installs it and starts Blackbird again. The new version first has to build and run on your Mac, otherwise you keep
 the one you have. To look yourself: Settings › Version › Check, or `blackbird --update` in Terminal. Your settings, saved commands,
 history and names are not touched, and each Mac has its own.
+
+**Slower, or understanding less, than on another Mac?** Settings › This Mac says how it hears and thinks there, how long requests take, and
+what is wrong, with a button that puts it right. `blackbird --check` in Terminal prints the same and more: numbers only, nothing you said.
+blackbird needs no Ollama and no other model server.
 
 ### What setup does, step by step
 

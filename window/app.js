@@ -280,6 +280,15 @@ function drawUpdate({ version, new: news, doing, note }) {
 }
 $("update").onclick = () => python("update");
 
+/** What holds Blackbird back on this Mac: one line, and below it only what is wrong. */
+function drawCheck({ line, wrong, getting, got }) {
+  $("check").replaceChildren(el("li", {}, el("strong", { textContent: "This Mac" }), el("small", { textContent: upper(line) })),
+    ...wrong.map(({ id, name, text, button }) => el("li", {}, el("strong", { textContent: name }), el("small", { textContent: id === "hearing" && got && got !== "done" ? got : text }),
+      button ? el("p", { className: "words" }, el("button", { className: "main", disabled: id === "hearing" && !!getting, textContent: id === "hearing" && getting || button, "aria-label": `${button}: ${name}`,
+        onclick: () => python("fix", { what: id }) })) : null)));
+  if (got === "done") alertWith("restart", "Restart blackbird to hear better.", "Restart", () => app("restart"), true);
+}
+
 // ---------------------------------------------------------------- the other views
 
 function show(name) {
@@ -289,6 +298,7 @@ function show(name) {
     if (button.dataset.view === name) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current");
   }
   if (name === "history") drawPast();
+  if (name === "settings") python("check");
   if (name === "chat") follow(true);
   drawWatching();
   shape.wake();
@@ -473,6 +483,7 @@ const on = {
   found: event => { found = event; if (view === "history") drawPast(); },
   history: event => { past = event.list; if (view === "history") drawPast(); },
   update: drawUpdate,
+  check: drawCheck,
   words: event => { $("words").value = event.text.trimEnd(); },
   watches: event => drawWatches(event.list),
   permissions: event => { permissions = event; drawPermissions(); },

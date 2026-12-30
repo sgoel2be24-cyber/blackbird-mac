@@ -46,7 +46,10 @@ main:hover #tools, #tools:focus-within { opacity: 1; }
 #tools:has(#update:not([hidden])) { opacity: 1; }
 #tools #update { color: var(--tone); margin-right: 8px; }
 .small #update { display: none; }
-#version .words { grid-column: 2; grid-row: 1; }
+:is(#version, #check) .words { grid-column: 2; grid-row: 1; }
+#check:empty { display: none; }
+#check:not(:empty) + #version { margin-top: 18px; }
+#check small { -webkit-line-clamp: 5; }
 
 /* the shape, which is also the microphone: it is drawn on #shape, wherever #mic is */
 #shape { position: fixed; left: 0; top: 0; width: 420px; height: 420px; pointer-events: none; }

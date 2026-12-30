@@ -141,7 +141,7 @@ def polite(actuator: Any, panel: Panel) -> Any:
 # popup: the talk key shows the window. bar: the small bar shows what blackbird hears and does (off: nothing on the screen but the menu bar's icon).
 # answers: a question from blackbird, the answer to yours, or what went wrong shows for a few seconds. better: notice what went wrong (blackbird-notice.py).
 # memory: a new conversation is told where you left off (blackbird-memory.py)
-DEFAULTS = {"speak": True, "voice": True, "whisper": True, "autohide": True, "popup": False, "bar": False, "answers": True, "saved": [],
+DEFAULTS = {"speak": False, "voice": True, "whisper": True, "autohide": True, "popup": False, "bar": False, "answers": True, "saved": [],
             "better": True, "memory": True, "glow": True, "glow_shape": "veil", "glow_color": "mist", "glow_spot": "corner", "glow_motion": "lively", "smart": True}
 # smart: Sonnet 5.6 thinks; off: Haiku 5.5, which uses less of your Claude plan's limit
 # glow: the animation that floats over your windows while blackbird listens and works, and what you can choose about it
@@ -197,7 +197,7 @@ def _load(name: str):
     return module
 
 
-NOTICE, MEMORY, LEARN, UPDATE = _load("notice"), _load("memory"), _load("learn"), _load("update")
+NOTICE, MEMORY, LEARN, UPDATE, CHECK = _load("notice"), _load("memory"), _load("learn"), _load("update"), _load("check")
 History, HISTORY_MOST = MEMORY.History, MEMORY.SHOWN
 
 
@@ -753,6 +753,8 @@ class Bridge:
 
     missed = 0  # how often in a row it could not draw along what you were telling
     updates: Any = None  # looks for newer versions
+    checked: dict[str, Any] = {}  # what holds blackbird back on this Mac (blackbird-check.py)
+    getting = got = ""  # the speech models are on their way, and how that went
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
@@ -780,7 +782,7 @@ class Bridge:
         threading.Thread(target=self.past.make_search, args=(S["PIECE"],), daemon=True).start()
         self.meant = ""          # what you asked for once more with a click: no sign that it went wrong
         self.live: Any = None
-        self.updates = UPDATE.Updates(tell=lambda **state: self.emit("update", **state))
+        self.updates = UPDATE.Updates(tell=self.tell_update)
         self.voice: Any = None
         self.haiku: Any = None
         self.asked_for = ("", 0)  # the text being written, for the preview
@@ -1200,9 +1202,7 @@ class Bridge:
         if name == "smart" and hasattr(self.haiku, "think_with"):
             threading.Thread(target=lambda: (self.haiku.think_with(value), self.haiku.warm(True)), daemon=True).start()
         if name == "speak" and self.voice is not None:
-            self.voice.muted = not value
-            if not value:
-                self.voice.hush()
+            self.voice.let_speak(value)
 
     def save(self) -> None:
         keep(SETTINGS, json.dumps(self.settings, ensure_ascii=False, indent=1))
@@ -1218,6 +1218,8 @@ class Bridge:
         self.emit("state", **self.state())
         if self.updates and self.updates.possible():
             self.emit("update", **self.updates.state())
+        if self.checked:
+            self.emit("check", **self.checked)
         self.emit("watches", list=[S["watch_card"](w) for w in S["list_watches"]()])
 
     @staticmethod
@@ -1297,6 +1299,10 @@ class Bridge:
             threading.Thread(target=self.updates.look, args=(True,), daemon=True).start()
         elif what == "update":
             threading.Thread(target=self.update, daemon=True).start()
+        elif what == "check":
+            threading.Thread(target=self.check, daemon=True).start()
+        elif what == "fix":
+            threading.Thread(target=self.fix, args=(str(message.get("what")),), daemon=True).start()
         elif what == "ask_again":  # the Fix button
             name = str(message.get("what"))
             clear_old_answer(name)
@@ -1308,6 +1314,59 @@ class Bridge:
         if done and done.get("app"):
             subprocess.Popen(["/bin/sh", "-c", f'while kill -0 {os.getppid()} 2>/dev/null; do sleep 0.2; done; open "$0"', str(APP)],
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+    # what holds it back on this Mac
+
+    def tell_update(self, **state: Any) -> None:
+        self.emit("update", **state)
+        if state["new"] and not state["doing"]:
+            self.mention(f"update {state['new'][0]}", "Update ready")
+
+    def mention(self, key: str, text: str) -> None:
+        """Two words on the screen, once for each thing: the window that says it is mostly closed (until 2026-12-30 nobody saw that there was a newer version)."""
+        path = S["LIVE_DIR"] / "mentioned.json"
+        try:
+            before = [str(k) for k in json.loads(path.read_text())]
+        except (OSError, ValueError, TypeError):
+            before = []
+        if key in before or PANEL_STATE():
+            return
+        keep(path, json.dumps([*before[-40:], key], ensure_ascii=False))
+        self.bar.show(text, matters=True)
+
+    def check(self) -> None:
+        now = CHECK.state(S, self.settings, self.haiku, self.past.all()) | {"getting": self.getting, "got": self.got}
+        if now == self.checked:
+            return
+        self.checked = now
+        CHECK.keep(now)
+        self.emit("check", **now)
+        for thing in now["wrong"]:
+            if thing["id"] == "shut":
+                self.mention(f"shut {thing['name']}", f"Can’t read {CHECK.shut()[0]}")
+            elif thing["id"] == "hearing" and not self.getting:
+                self.mention("hearing", "Hearing needs a download")
+
+    def keep_checking(self, first: float = 12.0, every: float = 30.0) -> None:
+        time.sleep(first)
+        while True:
+            if self.live is None or self.live.current is None:  # (nothing you asked for waits for it)
+                self.check()
+            time.sleep(every)
+
+    def fix(self, what: str) -> None:
+        if what == "shut":
+            subprocess.run(["/usr/bin/open", "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"], capture_output=True, timeout=10)
+            CHECK.SHUT.clear()  # looked at afresh
+        elif what == "hearing" and not self.getting:
+            def say(text: str) -> None:
+                self.getting = text
+                self.check()
+            self.got = ""
+            say("Getting it")
+            why = CHECK.get_hearing(sys.executable, say)
+            self.getting, self.got = "", why or "done"
+            self.check()
 
     def forget_talk(self) -> None:
         """Clear history: what Claude still knows of it goes too, as soon as nothing runs."""
@@ -1408,6 +1467,7 @@ def run_window(bridge: Bridge, handle, haiku: Any, notify_to: dict[str, Any]) ->
     if not S["DRY"]:
         threading.Thread(target=bridge.sum_up_days, daemon=True).start()
         threading.Thread(target=bridge.learn_by_itself, daemon=True).start()
+        threading.Thread(target=bridge.keep_checking, daemon=True).start()
         if bridge.updates.possible():
             threading.Thread(target=bridge.updates.keep_looking, daemon=True).start()
     bridge.emit("ready")

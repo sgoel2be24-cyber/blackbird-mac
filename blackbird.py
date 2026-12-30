@@ -20,6 +20,8 @@ Flags: --dry-run  print what the fast path would do, do nothing
        --selftest haiku run three harmless real tasks through Haiku and log where the time goes
        --selftest haiku long   three longer ones (Wikipedia search, YouTube, System Settings);
                                "all" runs both sets
+       --check    what holds blackbird back on this Mac: its version, how it hears and thinks, how long
+                  requests take, what macOS keeps from it. Numbers only, nothing you said
        --selftest voice check the offline speech models, then the microphone and the speaker
        --selftest watch the screen watcher: how fast it notices changes, what it costs, the screen
                         sent with requests, screenshots, a real watch, Haiku with and without the screen
@@ -1092,27 +1094,65 @@ def warm_reader() -> None:
         pass
 
 
-def read_spot(description: str, *others: str) -> Spot | None:
-    """Find words in the picture of the window in front (~0.4 s), for one that tells accessibility
-    nothing about its buttons: "click on don't save" failed three times in Blender (2026-12-22).
-    others: what will do as well, when the first is not there."""
-    window = D.target()
+def read_picture(window) -> list[dict[str, Any]]:
+    """The words in the picture of this window, read by macOS (~0.4 s): text, and x, y, w, h as shares of its size."""
     binary = swift_binary(READ_SOURCE, READ_BIN) if window is not None and window.id else None
     if binary is None:
-        return None
-    picture = LIVE_DIR / f"read-{os.getpid()}.png"
+        return []
+    picture = LIVE_DIR / f"read-{os.getpid()}-{threading.get_ident()}.png"
     try:
         LIVE_DIR.mkdir(exist_ok=True)
         subprocess.run(["screencapture", "-x", "-o", "-l", str(window.id), str(picture)], check=True, timeout=3,
                        capture_output=True)
         lines = json.loads(subprocess.run([str(binary), str(picture)], check=True, timeout=5, capture_output=True).stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
-        return None
+        return []
     finally:
         picture.unlink(missing_ok=True)
-    x, y, w, h = window.box
     if not page_is_told():  # the browser's own tabs and bookmarks are told: what is meant is on the page
-        lines = [line for line in lines if line["y"] * h >= 90]
+        lines = [line for line in lines if line["y"] * window.box[3] >= 90]
+    return lines
+
+
+def tells_nothing(snap, box=None) -> bool:
+    """Does this window say nothing of what is in it? A game, a canvas, an app that macOS does not let blackbird read. (Its own three buttons
+    for closing and so on do not count.) Until 2026-12-30 each look at one took 3 s, and Claude was told nothing."""
+    for e in snap.elements:
+        if not e.visible or not (e.name or e.value or e.role in CONTROL_ROLES):
+            continue
+        if box is not None and e.role == "button" and max(e.box[2:]) <= 30 and e.box[0] < box[0] + 100 and e.box[1] < box[1] + 60:
+            continue
+        return False
+    return True
+
+
+def with_its_words(snap, window):
+    """What such a window shows, read from its picture instead: every line is a "word" with a number, to be clicked like anything else."""
+    from dataclasses import replace
+
+    from localdive.a11y.types import Element
+    if window is None or snap.elements and not (tells_nothing(snap, window.box) or not page_is_told()):
+        return snap
+    x, y, w, h = window.box
+    first = max((e.id for e in snap.elements), default=-1) + 1
+    words = [Element(first + n, "word", " ".join(str(line["text"]).split()), None,
+                     (round(x + line["x"] * w), round(y + line["y"] * h), max(1, round(line["w"] * w)), max(1, round(line["h"] * h))))
+             for n, line in enumerate(read_picture(window))]
+    if not words:
+        return snap
+    return replace(snap, app=snap.app or window.app, window=snap.window or window.title, elements=(*snap.elements, *words),
+                   note="this window tells nothing about its buttons: these are the words in its picture; for icons take a screenshot")
+
+
+def read_spot(description: str, *others: str) -> Spot | None:
+    """Find words in the picture of the window in front (~0.4 s), for one that tells accessibility
+    nothing about its buttons: "click on don't save" failed three times in Blender (2026-12-22).
+    others: what will do as well, when the first is not there."""
+    window = D.target()
+    lines = read_picture(window)
+    if not lines:
+        return None
+    x, y, w, h = window.box
     if (found := next(filter(None, (written_match(words, lines) for words in (description, *others))), None)) is None:
         return None
     spot = Spot(round(x + found[0] * w), round(y + found[1] * h), found[2])
@@ -1170,7 +1210,8 @@ def find_spot(description: str, wait: float | None = None, changed: bool = False
 
     while True:
         same_app()
-        elements = D.snapshot().elements
+        snap = D.snapshot()
+        elements = snap.elements
         same_app()
         spot = _best_match(description, elements)
         if _CROSS.fullmatch(description) and (spot is None or not re.fullmatch(r"(?:the )?(?:close|dismiss)(?: button)?", description, re.I)) \
@@ -1184,12 +1225,14 @@ def find_spot(description: str, wait: float | None = None, changed: bool = False
                 continue
         if (icon_called(description) is not None or re.search(r"\w \W*(?:icon|symbol|logo)\W*$", description, re.I)) and time.monotonic() > end - (2.0 if MCP_MODE else 0.6):
             raise LookupError(f"could not find one {description!r} by its name: an icon says what it is only to the eye")
-        untold, read = 0 if page_is_told() else untold + 1, False
+        untold, read = 0 if page_is_told() and not tells_nothing(snap, getattr(home, "box", None)) else untold + 1, False
         if untold > 1:  # (once is a page that is just loading)
             spot, read = read_spot(description), True
             same_app()
             if spot is not None:
                 return spot
+            if untold > 2 and page_is_told() and home is not None and not changed and time.monotonic() - OPENED[0] > 8 and LIVE.quiet(home.pid, 1.0):
+                break  # read twice, and nothing moves in it: it is not there
         if time.monotonic() >= end:
             break
         window = D.target() if EYES is not None and not MCP_MODE else None
@@ -4218,6 +4261,9 @@ def _chooses(then: str, names: list[str]) -> bool:
     return sum(re.search(rf"(?<!\w){re.escape(said)}", _plain(name)) is not None for name in names) == 1 or any(_plain(name) == said for name in names)
 
 
+NOTHING_COMES = 0.6  # a window that has shown nothing readable for this long will not
+
+
 def settled_snapshot(max_wait: float = 3.0):
     """Read the front window until two reads in a row show as many visible controls (a page loading
     keeps adding them), or max_wait is up. When the screen watcher says the window has not changed
@@ -4234,11 +4280,15 @@ def settled_snapshot(max_wait: float = 3.0):
                 return D.snapshot(window=window)
         elif LIVE.quiet(window.pid, 0.3):
             return D.snapshot(window=window)
-    end, last = time.monotonic() + max_wait, -1
+    began, last = time.monotonic(), -1
+    coming = began - OPENED[0] < 8 or window is not None and LIVE.app(window.pid) is not None and not LIVE.quiet(window.pid, 1.0)
+    enough = min(max_wait, NOTHING_COMES * (3 if coming else 1))  # (what was just opened, or still moves, may yet show something)
     while True:
         snap = D.snapshot()
-        count = sum(e.visible for e in snap.elements)
-        if (count == last and count > 0) or time.monotonic() >= end:
+        count, took = sum(e.visible for e in snap.elements), time.monotonic() - began
+        if (count == last and count > 0) or took >= max_wait or "permission" in (snap.note or "").lower():
+            return snap
+        if not count and took >= enough:
             return snap
         last = count
         time.sleep(0.15)
@@ -4251,7 +4301,7 @@ def _inside(inner, outer) -> bool:
 
 
 def look_text(limit: int = 200) -> str:
-    text, ids = _look(settled_snapshot(), limit)
+    text, ids = _look(with_its_words(settled_snapshot(), D.target()), limit)
     publish_look(ids)
     return text
 
@@ -4289,7 +4339,7 @@ def news(fields: bool = False, most: int = 40) -> str:
     Its ids stay valid: they follow their controls, and the new ones go on from the highest. Nothing when so
     much is new that it is another page. fields: also what the text fields hold now."""
     known = known_look()
-    if not known or len(known) >= 150:  # (a long page is cut off there: the rest would pass for new)
+    if not known or len(known) >= 150 or any(role == "word" for role, _, _ in known.values()):  # (a long page is cut off there: the rest would pass for new)
         return ""
     snap = D.snapshot(timeout_s=0.4)
     if snap.note:  # not read to the end: what is missing would lose its id
@@ -4349,6 +4399,10 @@ def _spot_for_id(n: int) -> Spot:
                           "Look again, or open that app first")
     if window is not None and not LIVE.changed_since(window.pid, seen_at):
         return Spot(cx, cy, name, role, tuple(box))  # nothing moved since that look
+    if role == "word":  # read from a picture: only a new one can tell where it is now
+        if (spot := read_spot(name)) is not None:
+            return spot
+        raise LookupError(f"#{n} ({name[:40]!r}) is no longer on screen; call look again")
     end = time.monotonic() + 1.5  # a page still loading (after "go back", 2026-12-20): give it a moment
     while True:
         same = [e for e in D.snapshot().elements if e.visible and e.role == role and _norm(e.name) == _norm(name)]
@@ -4624,6 +4678,7 @@ class Eyes:
     keeps the target window read (in the background, once it stops changing, at most every 1.5 s),
     so a request carries the screen to Haiku without a look turn; feeds the watches."""
 
+    untold = False  # does the window that went with the last request tell nothing about itself?
     QUIET = 0.35   # read a window once it has not changed for this long
     GAP = 1.5      # and at most this often
     MAX_AGE = 30.0
@@ -4818,8 +4873,11 @@ class Eyes:
             if window is None:
                 raise LookupError("no window in front")
             self.target_box = window.box
-            text, ids = _look(D.snapshot(window=window), 150)
-            self.cache = {"text": text, "ids": ids, "window": window.id, "pid": window.pid,
+            snap = D.snapshot(window=window)
+            untold = tells_nothing(snap, window.box)
+            WINDOW.CHECK.asked(window.app, window.pid, not untold)
+            text, ids = _look(snap, 150)
+            self.cache = {"text": text, "ids": ids, "window": window.id, "pid": window.pid, "untold": untold,
                           "title": window.title, "at": at, "lines": text.count("\n"),
                           "ms": round((time.monotonic() - t0) * 1000)}
             return self.cache
@@ -4828,6 +4886,7 @@ class Eyes:
         """The screen to send with a request: the ready copy when nothing changed since it was read,
         else a read now (~0.1 s). Haiku can then act in its first turn instead of calling look. When the
         request names only other apps or sites, just which window is in front."""
+        self.untold = False
         if self.proc is None or not self.status["ax"]:
             return ""
         t0 = time.monotonic()
@@ -4847,6 +4906,7 @@ class Eyes:
                 return f"(The screen could not be read just now: {exc}. Use look.)\n"
             how = f"read in {cache['ms']} ms"
         publish_look(cache["ids"])
+        self.untold = bool(cache.get("untold"))
         moving = time.time() - self.last_change(cache["pid"], self.target_box) < 0.5
         if out is not None:
             out(f"  \033[2m{time.monotonic() - t0:5.2f}s  👁 screen {how} · {cache['lines']} lines · {cache['title'][:50]}\033[0m")
@@ -10376,8 +10436,7 @@ class Voice:
             self.listener = self.setup.listener(self._heard)
             self.engine = f"localdive's Moonshine ({why})"
         self.opened = time.monotonic()
-        self.loader = threading.Thread(target=self._load_speaker, daemon=True)
-        self.loader.start()
+        self.let_speak(not self.muted)
 
     def _new_ears(self) -> AppleEars:
         if not whisper_ready():
@@ -10385,6 +10444,15 @@ class Voice:
         ears = WhisperEars(self._heard, pause_for=voice_pause, expect=expected_words, more=self.clauses.ready_for_more)
         ears.on = self.listening
         return ears
+
+    def let_speak(self, on: bool) -> None:
+        """Read answers aloud, or not. Its voice is loaded only for that: it takes 0.8 GB of memory (until 2026-12-30 it always was)."""
+        self.muted = not on
+        if on and self.speaker is None and (self.loader is None or not self.loader.is_alive()):
+            self.loader = threading.Thread(target=self._load_speaker, daemon=True)
+            self.loader.start()
+        elif not on:
+            self.hush()
 
     def _load_speaker(self) -> None:
         try:
@@ -11645,6 +11713,9 @@ def main() -> None:
         done = updates.install()
         print("✓ Updated. Quit Blackbird and open it again." if done else updates.note)
         sys.exit(0 if done or updates.note == "Up to date" else 1)
+    if "--check" in sys.argv:
+        path = LIVE_DIR / "history.jsonl"
+        sys.exit(WINDOW.CHECK.report(globals(), WINDOW.settings(), WINDOW.MEMORY.History(path).lines(), WINDOW.UPDATE.Updates()))
     if "--install-app" in sys.argv:
         sys.exit(WINDOW.build_app() or install_hotkey())  # the talk key opens the app from now on
     if "--selftest" in sys.argv:
@@ -11734,6 +11805,9 @@ def main() -> None:
             elif needs_seeing(ask) and (picture := screen_picture()):
                 note = WithPicture.of(note + "(With this comes a picture of the whole screen as it is now. Look where they are in it: the places for act's pen commands, like at 340,120, are pixels of this "
                                       "picture. No screenshot is needed. A label for somebody goes just above their head.)\n", picture)
+            elif getattr(EYES, "untold", False) and (picture := screen_picture(1280)):
+                note = WithPicture.of(note + "(That window tells nothing about its buttons, so here is a picture of the screen as it is now. Click what you see in it by its words, \"click Play\", or with "
+                                      "\"click at X,Y\" in pixels of this picture. No look or screenshot is needed first.)\n", picture)
             elif needs_an_eye(ask) and (picture := screen_picture(1280, icons=True)):
                 note = WithPicture.of(note + "(With this comes a picture of the screen: what they mean may be an icon without a name. Those have their number beside them, in red: \"click #12\". "
                                       "For anything else you see, \"click at X,Y\" in pixels of this picture.)\n", picture)
