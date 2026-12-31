@@ -78,6 +78,13 @@ check("the very first time it looks through your history", first.signs == {100.:
 for text in ("not json", "[]", '{"x": "again"}', '{"5.0": "strange"}'):
     first.path.write_text(text); check(f"a broken file does no harm: {text}", N.Noticed(first.path, sd.asks_you, lambda text: False).signs == {})
 
+# ---- Claude could not be had: no mistake of blackbird's
+check("no internet, or your plan's limit: no sign", row((100., "open the chart", {"ok": False, "away": True}), (300., "open the map", {"ok": False, "reply": "You've hit your session limit · resets 5pm"}), (500., "x", {"ok": False, "reply": "Claude cannot be reached: there is no internet connection."})) == {})
+check("... another failure still is one", row((100., "open the chart", {"ok": False, "reply": "I found no chart."})) == {100.: "failed"})
+marked = fresh("marked.json"); marked.signs = {100.: "failed", 200.: "failed", 300.: "wrong"}; marked._save()
+marked.look_back([did(100., "a", ok=False, reply="You've hit your 5-hour limit · resets 5pm"), did(200., "b", ok=False, reply="No such page"), did(300., "c", ok=False, reply="You've hit your 5-hour limit · resets 5pm")])
+check("those marked before are taken off; what you marked stays", marked.signs == {200.: "failed", 300.: "wrong"} and json.loads(marked.path.read_text()) == {"200.0": "failed", "300.0": "wrong"}, marked.signs)
+
 # ---- it costs nothing
 many = [did(100. + 7 * i, f"open the page about number {'abcdefghij'[i % 10] * 5} in the list of things", **(slow if i % 3 else {})) for i in range(2000)]
 old = fresh(); t = time.perf_counter(); old.look_back(many); each = (time.perf_counter() - t) / 2000 * 1e6
@@ -109,6 +116,9 @@ check("the window learns when a request was", b.past.all()[-1]["t"] == first and
 b.noticed.before["t"] = first; shown = dict(b.noticed.before); b.noticed.before["t"] -= 5; ask("open Claude")
 check("you say it again: the window is told, after the answer", kinds() == ["end", "end", "noticed"] and events[-1]["sign"] == "again", events)
 events.clear(); ask("open the thing", wrong=True); check("what it could not do", events[-1]["kind"] == "noticed" and events[-1]["sign"] == "failed" and events[-1]["t"] == b.past.all()[-1]["t"], events)
+check("... and why is kept, for repairing it", b.past.all()[-1]["why"] == "no such app", b.past.all()[-1])
+events.clear(); b.begin("open the chart"); b.line(sd.Said("  ✗ Claude cannot be reached", kind="error", text=sd.NO_NET, away=True)); b.end(None)
+check("no internet: shown, and no sign", kinds() == ["end"] and events[-1]["short"] == "" and b.past.all()[-1].get("away") is True and "why" not in b.past.all()[-1] and any(e["kind"] == "error" and e["text"] == sd.NO_NET for e in events), (events, b.past.all()[-1]))
 events.clear(); b.do({"do": "wrong", "t": first, "on": True}); check("the button Wrong", events == [{"kind": "noticed", "t": first, "sign": "wrong"}] and b.noticed.signs[first] == "wrong", events)
 events.clear(); b.do({"do": "wrong", "t": first, "on": False}); check("... and once more: not wrong", events == [{"kind": "noticed", "t": first, "sign": ""}] and b.noticed.signs[first] == "fine", events)
 ask("open the calendar"); later(5); events.clear(); b.do({"do": "ask", "text": "open the calendar", "again": True}); check("a click on Again is no sign", kinds() == ["end"] and "meant" not in b.past.all()[-1], events)
@@ -117,7 +127,8 @@ b.settings["better"] = False; later(5); events.clear(); ask("open the calendar",
 b.watches = None; b.words = lambda new=None: ""; b.state = lambda: {}; events.clear(); b.hello()
 listed = next(e["list"] for e in events if e["kind"] == "history")
 check("the window gets the history with its signs", [e.get("sign") for e in listed][:3] == ["fine", None, "failed"], listed)
-b.do({"do": "forget"}); check("Clear history clears this too", not b.noticed.path.exists() and b.past.all() == [])
+b.book = W.REPAIR.Book(LIVE / "repair"); b.book.change(tried={"wrong open chart": 1.0}, note="x", last=5.0)
+b.do({"do": "forget"}); check("Clear history clears this too", not b.noticed.path.exists() and b.past.all() == [] and b.book.read() == {"tried": {}, "note": "", "last": 5.0}, b.book.read())
 shutil.rmtree(TEMP, ignore_errors=True)
 print(f"\n{ok} ok, {fail} wrong")
 sys.exit(bool(fail))

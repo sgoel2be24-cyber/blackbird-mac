@@ -690,6 +690,7 @@ def to_keep(clause: str) -> str:
 
 
 _LEARN_NOW = re.compile(rf"{_POLITELY}(?:learn (?:now|something(?: new)?(?: now)?|from (?:me|today|yesterday|my history|what i (?:said|asked|say|ask)(?: [\w ]{{2,30}})?)(?: now)?)|look for (?:my )?habits(?: now)?)", re.I)
+_REPAIR = re.compile(rf"{_POLITELY}(?:(?:repair|fix|mend) (?:yourself|what went wrong|your(?: own)? (?:mistakes?|errors?|faults?)|what you (?:did|got) wrong)|(?:get|make yourself) better)(?: now)?", re.I)
 _WHAT_LEARNED = re.compile(rf"{_POLITELY}(?:(?:show|tell)(?: me)? )?what (?:did|have) you (?:learn(?:ed|t)?|notice[d]?)(?: (?:about me|by yourself|from me|so far|today|yesterday|lately|already))*", re.I)
 
 
@@ -923,6 +924,8 @@ class Notes(Kept):
     def meant(self, clause: str, now: float) -> tuple[str, Any]:
         """What a sentence wants of the notes: ("keep", words), ("drop", the note), ("tell", None), or ("", None) when it is not about them, or not clear by itself."""
         text = " ".join(clause.split()).strip(" ,;.!?")
+        if _REPAIR.fullmatch(text):
+            return "repair", None
         if not re.search(r"remember|memor|mind|forget|unlearn|know|notes?\b|learn|habits|noticed?\b", text, re.I):
             return "", None
         if self.also and _LEARN_NOW.fullmatch(text):

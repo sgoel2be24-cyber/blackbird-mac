@@ -73,6 +73,14 @@ def corrects(text: str) -> bool:
     return bool(_CORRECTS.fullmatch(" ".join(re.sub(r"[^\w\s]", " ", text.lower()).split())))
 
 
+_AWAY = re.compile(r"\bhit your\b.{0,40}\blimit|\blimit is reached|Claude cannot be reached|Claude is not answering", re.I | re.S)
+
+
+def away(record: dict[str, Any]) -> bool:
+    """Claude could not be had: no internet, or your plan's limit. That is no mistake of blackbird's."""
+    return bool(record.get("away") or _AWAY.search(str(record.get("reply") or "")))
+
+
 class Noticed:
     """Which requests went wrong, by the time they began."""
 
@@ -91,11 +99,14 @@ class Noticed:
     def look_back(self, history: list[dict[str, Any]]) -> None:
         """At the start: what was before, and the first time also what can be seen in it."""
         with self.lock:
+            gone = [record["t"] for record in history if self.signs.get(record.get("t")) in ("failed", "slow") and away(record)]
+            for t in gone:  # (marked before 2026-12-31)
+                del self.signs[t]
             for record in history:
                 found = self._look(record)
                 if self.new:
                     self._take(record, found)
-            if self.new and self.signs:
+            if self.new and self.signs or gone:
                 self._save()
             self.new = False
 
@@ -135,6 +146,8 @@ class Noticed:
                     found[float(last["t"])] = "corrected"
                 elif said_again(str(last["text"]), text):
                     found[float(last["t"])] = "again"
+        if away(record):
+            return found
         if not record.get("ok", True) and not record.get("stopped"):
             found[began] = "failed"
         elif took > SLOW and record.get("who") in ("Haiku", "Sonnet"):

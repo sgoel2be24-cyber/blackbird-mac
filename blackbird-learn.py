@@ -101,6 +101,7 @@ def material(lines: list[dict[str, Any]], now: float, piece: str = "") -> list[d
             continue
         place = places.get(e["t"], {})
         found.append({"t": e["t"], "text": e["text"], "steps": [str(s) for s in e.get("steps") or []], "who": e.get("who"), "ok": e.get("ok", True), "reply": str(e.get("reply") or ""),
+                      "seconds": float(e.get("seconds") or 0), "why": str(e.get("why") or ""), "away": bool(e.get("away")),
                       "app": place.get("app", ""), "site": urlsplit(str(place.get("url") or "")).hostname or ""})
     return found
 

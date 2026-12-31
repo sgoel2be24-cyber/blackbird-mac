@@ -6042,8 +6042,8 @@ def take_sent_picture() -> None:
         pass
 
 
-def why_silent(retry: str = "") -> str:
-    """Why does Claude not answer? retry: what Claude Code said when it tried again by itself."""
+def reachable() -> bool:
+    """Is there a way to Claude? Known in 10 to 60 ms, after 1.6 s at the most."""
     there, over = [], threading.Event()  # over: it is there, or nothing is left to try
 
     def reach(address: tuple[str, int], left: list[Any]) -> None:
@@ -6068,8 +6068,58 @@ def why_silent(retry: str = "") -> str:
             over.set()
     threading.Thread(target=look, daemon=True).start()
     over.wait(1.6)
-    if not there:
-        return "Claude cannot be reached: there is no internet connection."
+    return bool(there)
+
+
+NO_NET = "Claude cannot be reached: there is no internet connection."
+_LIMIT_SAID = re.compile(r"\b(?:hit|reached|exceeded)\b.{0,40}\blimit\b|\blimit (?:is )?reached\b", re.I | re.S)
+
+
+class Away:
+    """Claude cannot be had: no internet, or your plan's limit is reached. Said at once from then on, instead of asking Claude for every sentence
+    and waiting: in real use that was 9 to 24 s each without internet, and 37 times the same answer in 20 minutes (2026-12-29)."""
+
+    AGAIN = 300.0  # at the limit it is asked so often whether it goes again (you may have bought more, or the plan is another one)
+
+    def __init__(self) -> None:
+        self.why, self.over, self.ask_at = "", 0.0, 0.0  # over: when the limit ends (the time of day), as far as it was said
+
+    def begins(self, why: str) -> None:
+        self.why, self.over = why, self.ends(why) or time.time() + 86400.0
+        self.ask_at = time.time() + self.AGAIN
+
+    @staticmethod
+    def ends(why: str) -> float | None:
+        """ "until 5:30 PM" -> when that is. None: another day, or no time was said."""
+        m = re.search(r"until (\d{1,2})(?::(\d\d))? ([AP])M\.$", why)
+        if not m:
+            return None
+        now = time.localtime()
+        at = time.mktime((now.tm_year, now.tm_mon, now.tm_mday, int(m[1]) % 12 + 12 * (m[3] == "P"), int(m[2] or 0), 0, 0, 0, -1))
+        return at if at > time.time() - 60 else at + 86400.0
+
+    def now(self) -> str:
+        """Why Claude need not be asked; "" when it may be there again."""
+        if self.why == NO_NET:
+            if reachable():
+                self.why = ""
+        elif self.why and (time.time() >= self.over or time.time() >= self.ask_at or time.time() < self.ask_at - self.AGAIN):
+            self.why = ""
+        return self.why
+
+
+def limit_reached(said: str) -> str:
+    """ "You've hit your session limit · resets 5:30pm (Europe/Berlin)" -> what is told to you; "" when it is no such thing."""
+    if not _LIMIT_SAID.search(said):
+        return ""
+    m = re.search(r"\bresets? (?:at |on )?((?:[A-Z][a-z]{2,8}\.? ?(?:\d{1,2})?,? (?:at )?)?)(\d{1,2})(:\d\d)? ?([ap])\.?m\b", said)
+    return "Claude's limit is reached" + (f" until {m[1]}{m[2]}{(m[3] or '').replace(':00', '')} {m[4].upper()}M" if m else "") + "."
+
+
+def why_silent(retry: str = "") -> str:
+    """Why does Claude not answer? retry: what Claude Code said when it tried again by itself."""
+    if not reachable():
+        return NO_NET
     return "Claude is not answering: it is too busy at the moment." if retry in ("429", "503", "529", "busy", "overloaded", "rate_limit") else "Claude is not answering."
 
 
@@ -6540,6 +6590,10 @@ class Haiku:
             t = max(0.0, at - t0)
             kind = event.get("type")
             stamp = f"  \033[2m{t:5.1f}s\033[0m  🧠{self.TAG}"
+            if kind == "system" and event.get("subtype") == "api_retry" and not event.get("error_status") and not self.interrupted and not reachable():
+                self._kill()  # it says so after 0.1 s, then tries for minutes
+                trace["ok"], trace["away"] = False, NO_NET
+                break
             if (self.STAND_IN or self.STEPS_DOWN and _NOT_NOW.search(f"{event.get('error_status')} {event.get('error')}")) \
                     and kind == "system" and event.get("subtype") == "api_retry" and not self.interrupted:
                 self._kill()  # Claude Code would wait and try again, for minutes when the service is busy
@@ -6654,6 +6708,8 @@ class Haiku:
                     trace["ok"] = False
                     if self.STAND_IN or self.STEPS_DOWN and _NOT_NOW.search(str(event.get("result"))):
                         trace["gave_up"] = str(event.get("result") or "an error")
+                    elif over := limit_reached(str(event.get("result"))):
+                        trace["away"], trace["reply"] = over, None
                     else:
                         out(f"  {self.NAME} error: {event.get('result')}")
                 else:
@@ -6874,6 +6930,8 @@ class Minds:
 
     DOWN = 1800.0   # Sonnet may not be used now: Haiku does its work for this long, then it is tried again
 
+    away, told_away = Away(), -1e9  # Claude cannot be had now, and when that was last said
+
     def __init__(self) -> None:
         self.haiku, self.opus = Sonnet() if self.wanted() else Haiku(), Opus()
         self.down_until = 0.0
@@ -6887,6 +6945,7 @@ class Minds:
         self.told = {"Haiku": 0, "Sonnet": 0, "Opus": 0}
         self.waking = threading.Lock()
         self.tidy: threading.Thread | None = None
+        self.away = Away()
 
     @staticmethod
     def wanted() -> bool:
@@ -6991,6 +7050,17 @@ class Minds:
         out = out or (lambda line: print(line, flush=True))
         request = request or text.rsplit("\n", 1)[-1]
         began = time.monotonic()
+        was = self.away.why
+        if away := self.away.now():
+            self.trace, self.ended = {"first_action": None, "tools": 0, "tool_s": 0.0, "act_ms": 0, "reply": None, "result": {}, "seconds": time.monotonic() - began, "steps": [],
+                                      "reply_start": None, "thinking_s": 0.0, "ok": False, "away": away}, time.monotonic()
+            ask = bare_command(request)
+            if _ADDRESSED.match(ask) or _DOES.match(ask) or request.rstrip().endswith("?") or began - self.told_away > 60.0:  # (what people say to each other needs no answer)
+                self.told_away = began
+                self._tell_away(away, out)
+            return self.trace
+        if was and was != NO_NET:
+            self.down_until = min(self.down_until, began)  # the limit may be over: Sonnet's turn again, too
         self._step_up()
         mind = self.route(request)
         (self.haiku if mind is self.opus else self.opus).drop_prefetch()
@@ -7022,10 +7092,18 @@ class Minds:
             self.now, took = mind, trace["seconds"]
             trace = self._turn(mind, lambda: note + make(), out, request)
             trace["seconds"] += took
+        if trace.get("away"):
+            self.away.begins(trace["away"])
+            self.told_away = time.monotonic()
+            self._tell_away(trace["away"], out)
         self.trace, self.ended = trace, time.monotonic()
         if self.now is self.opus and not trace.get("left") and not trace.get("stopped"):
             BLENDER.left_at = -1e9
         return trace
+
+    @staticmethod
+    def _tell_away(why: str, out) -> None:
+        out(Said(f"  ✗ {why} ⚡ instant commands still work.", kind="error", text=why, away=True))
 
     def _turn(self, mind: Haiku, text, out, request: str) -> dict[str, Any]:
         trace = mind.ask(text, out, request=request)
@@ -7036,6 +7114,8 @@ class Minds:
         return trace
 
     def prefetch(self, request: str, message: str, still=lambda: True) -> bool:
+        if self.away.why:  # (asked again only with a request of yours)
+            return False
         mind = self.route(request)
         if mind is self.opus:
             self.get_ready()
@@ -7070,7 +7150,7 @@ class Minds:
         2026-12-31). A television talks all day: without a request after it, only once in half an hour."""
         mind, now = self.haiku, time.monotonic()
         used = max(mind.last_asked, mind.last_primed)
-        if DRY or now - used < 285 and mind.renewed <= used or mind.lock.locked() or mind.early is not None:
+        if self.away.why or DRY or now - used < 285 and mind.renewed <= used or mind.lock.locked() or mind.early is not None:
             return False
         if not sure and (self.woken > max(mind.last_asked, mind.renewed) and now - self.woken < 1800 or sound_playing()):
             return False
@@ -11988,6 +12068,8 @@ def main() -> None:
         done = updates.install()
         print("✓ Updated. Quit Blackbird and open it again." if done else updates.note)
         sys.exit(0 if done or updates.note == "Up to date" else 1)
+    if "--repair" in sys.argv:  # one round of repairing itself (blackbird-repair.py); the window starts it
+        sys.exit(WINDOW.repair_round(by_itself="by-itself" in ARGS))
     if "--check" in sys.argv:
         path = LIVE_DIR / "history.jsonl"
         sys.exit(WINDOW.CHECK.report(globals(), WINDOW.settings(), WINDOW.MEMORY.History(path).lines(), WINDOW.UPDATE.Updates()))

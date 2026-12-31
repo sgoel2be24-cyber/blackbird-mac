@@ -58,9 +58,10 @@ OpenAI's Skydive (December 2026), and runs on Apple silicon Macs.
 | `blackbird-update.py` | Newer versions: looks for one, installs it on your click, puts the old one back when the new one does not run |
 | `blackbird-check.py` | What holds blackbird back on this Mac: a missing speech model, an app macOS keeps from it, Haiku standing in for Sonnet |
 | `blackbird-learn.py` | Learns small things once a day: names it hears wrong, short requests that are always done the same way, habits |
+| `blackbird-repair.py` | Repairs itself: takes a request that went wrong, has Opus look for the cause in a copy, tries the repair there, and shows it with Install and Not now |
 | `blackbird-pen.py`, `blackbird-pen.swift` | The pen: words, circles, arrows, lists and clock hands on top of the screen, and drawings for Excalidraw |
 | `window/` | What the panel shows (plain HTML, CSS and JavaScript). Changes here need no new app |
-| `settings.json`, `live/history.jsonl`, `live/notes.json`, `live/learned.json`, `live/noticed.json` | Your settings with the saved commands, what you asked, on which page or in which app you were then, what you told it to remember, what it learned by itself, and which of it went wrong; not in git |
+| `settings.json`, `live/history.jsonl`, `live/notes.json`, `live/learned.json`, `live/noticed.json`, `live/repair/` | Your settings with the saved commands, what you asked, on which page or in which app you were then, what you told it to remember, what it learned by itself, which of it went wrong, and the repairs it made; not in git |
 | `bin/blackbird` | Launcher (link it into your `PATH`) |
 | `blackbird-watch.swift` | Screen watcher: Accessibility events plus the ScreenCaptureKit stream |
 | `blackbird-listen.swift` (+ `.plist`) | The microphone: the voice detector, Whisper and Apple's speech recognition |
@@ -204,6 +205,12 @@ Things worth knowing when you talk:
 - **Learning:** once a day, while you are away and the Mac is plugged in, it looks for names it hears wrong, short requests that are
   always done the same way (from then on they are done at once) and habits. All of it stands in the same list, with Forget. "Learn now"
   does it at once, "what have you learned?" tells you.
+- **Repairing itself:** History › What went wrong › Repair, or say "repair yourself". Opus gets the request that went wrong most (what you said,
+  what was done, what you said then; no passwords, addresses, dictated text or names from the screen) and looks for the cause in a copy of
+  blackbird. It writes a test for it, then the repair. Both run cut off from your Mac: no clicks, no network, no other files. All other tests
+  must go as before, and your requests of the last two weeks must still be understood as before. Then one line says what is better, with
+  **Install** and **Not now**. What is installed has **Take back**, and stays when a new version comes. It takes 5 to 15 minutes. With "Repair
+  itself while I'm away" in Settings (off at first) it does this once a day by itself, plugged in and only while nobody uses the Mac.
 - **Dictate:** say "type …", then keep talking. The next sentences are typed too, until you give a
   command, ask something, or pause for 20 seconds.
 - **Dictate whole sentences:** say "type what I say". Every sentence after that is typed, questions too, except
@@ -222,6 +229,8 @@ Things worth knowing when you talk:
 - **Follow up:** "scroll down" … "a little more" … "again".
 - **"stop"** ends what is running, and **"shut up"** only stops the talking.
 - blackbird speaks questions, answers and problems. It doesn't read out "Opened a new tab".
+- Without internet, or when your plan's limit is reached, blackbird says so at once ("No internet", "Limit until 5 PM") and doesn't ask Claude
+  again until it makes sense. Instant commands keep working.
 - If Claude doesn't answer within about 3 seconds, blackbird asks again over a new connection. Instant
   commands keep working meanwhile. A slow upload (someone sending large files, a weak Wi-Fi) shows here first.
 
@@ -229,7 +238,7 @@ Things worth knowing when you talk:
 
 ```bash
 PY=~/.local/share/uv/tools/localdive/bin/python
-for t in watcher screen_rule talkkey speed minds mac in_the_way blender hands moves ears window bar steps pen dictation everyday context leak quiet phrases sooner; do $PY tests/test_$t.py & done; wait
+for t in watcher screen_rule talkkey speed minds mac in_the_way blender hands moves ears window bar steps pen dictation everyday context leak quiet phrases sooner repair; do $PY tests/test_$t.py & done; wait
 ```
 
 `test_hands.py` opens a small Blender window of its own for about 10 seconds and builds in it with simulated keys;

@@ -328,6 +328,19 @@ if shutil.which("swiftc"):
     check("... only that, if you want", answer(said, 1)[0] == ["open clod|You said it again|true"], said)
     check("... and you can say that it was not wrong", {"do": "wrong", "t": 1700000000.123456, "on": False} in said and answer(said, 2) == [["open Notes||false", "open Claude||false", "open clod||false"], False, "What went wrong 0"], said)
     check("... something noticed later comes in", answer(said, 3)[1:] == [True, "What went wrong 1"] and answer(said, 3)[0][1] == "open Claude|You corrected it|true", said)
+    # what it repairs in itself
+    base = {"kind": "repair", "doing": "", "note": "", "ready": None, "faults": 0, "done": [], "week": "", "worse": ""}
+    line = {"id": "7", "what": "“Close the window” closes the whole window", "tests": 5486, "requests": 586}
+    rows = see % "[...document.querySelectorAll('#repairs li')].map(e => [...e.querySelectorAll('strong,small,button')].map(x => x.textContent).join('|'))"
+    push, alerts = (lambda words: f"js [...document.querySelectorAll('#repairs button')].find(b => b.textContent === '{words}').click()"), see % "[...document.querySelectorAll('#alerts p:first-child')].map(e => e.textContent)"
+    said = page_says(full, chosen, past, base | {"ready": line}, alerts, history, rows, alerts, push("Not now"), base | {"faults": 3}, rows, only, rows, push("Repair"), base | {"doing": "Testing 3 of 34"}, rows, push("Stop"),
+                     base | {"ready": line}, rows, push("Install"), base | {"done": [{"id": "7", "what": line["what"], "t": 1700000000}], "week": "This week 4 of 80 went wrong", "worse": "7"}, rows, alerts, push("Take back"))
+    check("a repair is ready: said once above, with Install", answer(said) == ["Repaired: “Close the window” closes the whole window"], said)
+    check("... in the history it stands in the list, and only there", answer(said, 1) == ["“Close the window” closes the whole window|Passed 5,486 tests and your last 586 requests|Install|Not now"] and answer(said, 2) == [], said)
+    check("... Not now, and it is gone; faults are offered only under What went wrong", {"do": "repair_drop"} in said and answer(said, 3) == [] and len(answer(said, 4)) == 1 and answer(said, 4)[0].startswith("Repair what went wrong|") and answer(said, 4)[0].endswith("|Repair"), said)
+    check("Repair, how it goes, and Stop", {"do": "repair"} in said and answer(said, 5) == ["Repairing|Testing 3 of 34|Stop"] and {"do": "repair_stop"} in said, said)
+    check("Install, then it can be taken back", {"do": "repair_install", "id": "7"} in said and answer(said, 7)[0].startswith("“Close the window” closes the whole window|Repaired on ") and answer(said, 7)[0].endswith("|Take back") and answer(said, 7)[1] == "This week 4 of 80 went wrong" and {"do": "repair_back", "id": "7"} in said, said)
+    check("more goes wrong since then: it says so", answer(said, 8) == ["More goes wrong since this repair: “Close the window” closes the whole window"], said)
     known = {"kind": "notes", "list": [{"t": 5.25, "text": "I like jazz", "place": ""}, {"t": 6.5, "text": "This is my usual playlist", "place": "Rain and <b>Thunder</b>"}]}
     saved, listed = "js document.querySelector('nav [data-view=saved]').click()", see % "[[...document.querySelectorAll('#notes li')].map(e => e.innerText.replace(/\\s*\\n\\s*/g, '|')), document.activeElement.textContent, document.querySelector('#l-notes').checkVisibility()]"
     said = page_says(full, chosen, saved, listed, known, listed, "js document.querySelector('#notes button').focus(); document.querySelector('#notes button').click()", {"kind": "notes", "list": known["list"][:1]}, listed, {"kind": "notes", "list": []}, listed)

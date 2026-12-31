@@ -18,6 +18,7 @@ YOURS = "words.txt"  # part of the version, and you may change it: your names wi
 EVERY = 6 * 3600.0
 BY_HAND = "This copy was changed by hand, so I left it alone."
 OLD_ONE = "The new version does not run on this Mac. You keep the one you have."
+MARK = "Blackbird-Repair: "  # in the message of a commit that is a repair blackbird made to itself (blackbird-repair.py), installed on this Mac only
 
 
 class Trouble(Exception):
@@ -123,6 +124,101 @@ class Updates:
             return {}
         return last if ran.returncode == 0 and isinstance(last, dict) else {}
 
+    # ---- repairs it made to itself: each is a commit of its own on top of the version from GitHub
+
+    def repairs(self) -> list[tuple[str, str]]:
+        """(commit, its number) of those that are in place, the oldest first."""
+        return [(r["commit"], r["id"]) for r in self.repaired()]
+
+    def repaired(self) -> list[dict[str, Any]]:
+        """The same with when and what, for the window. Without a number: a commit that is no repair."""
+        found = []
+        for entry in self.git("log", "--reverse", "--format=%H%x1f%ct%x1f%B%x1e", "@{u}..HEAD").split("\x1e"):
+            if entry.strip():
+                commit, t, text = entry.strip().split("\x1f")
+                found.append({"commit": commit, "t": int(t), "what": text.splitlines()[0].removeprefix("Repaired: "), "id": text.partition(MARK)[2].split()[0] if MARK in text else ""})
+        return found
+
+    def _as(self, *args: str) -> str:
+        return self.git("-c", "user.name=Blackbird", "-c", "user.email=repair@blackbird.invalid", "-c", "commit.gpgsign=false", *args)
+
+    def _put_back_on(self, repairs: list[tuple[str, str]]) -> list[str]:
+        """The repairs on top of what is there now. One that no longer fits, or is part of the new version already, is left out: their numbers."""
+        left = []
+        for commit, number in repairs:
+            try:
+                self._as("cherry-pick", commit)
+            except Trouble:
+                left.append(number)
+                try:
+                    self.git("cherry-pick", "--abort")
+                except Trouble:
+                    self.git("reset", "--quiet", "--hard", "HEAD")
+        return left
+
+    def _change(self, doing: str, change: Callable[[], None], done: str, free: Callable[[], bool]) -> dict[str, Any] | None:
+        """Something else than a new version: tried like one, and put back when it does not run."""
+        if not self.lock.acquire(blocking=False):
+            return None
+        old, mine, words, begun = "", None, self.home / YOURS, False
+        try:
+            self.show(doing)
+            old = self.git("rev-parse", "HEAD")
+            changed = [name.strip() for name in self.git("diff", "--name-only", "HEAD").splitlines()]
+            if [name for name in changed if name != YOURS]:
+                raise Trouble(BY_HAND)
+            while not free():
+                time.sleep(0.2)
+            begun = True
+            if changed:
+                mine = words.read_bytes()
+                self.git("checkout", "--quiet", "HEAD", "--", YOURS)
+            change()
+            if mine is not None:
+                words.write_bytes(mine)
+            tried = self.try_it(old)
+            if not tried.get("ok"):
+                raise Trouble("It does not run on this Mac, so all is as it was.")
+            while not free():
+                time.sleep(0.2)
+            self.show("restarting")
+            self.doing, self.note = "", done
+            return tried
+        except (Trouble, OSError) as exc:
+            if begun:  # (before that nothing was touched, so nothing of yours is put back)
+                try:
+                    self.git("reset", "--quiet", "--hard", old)
+                except Trouble:
+                    pass
+            if mine is not None:
+                words.write_bytes(mine)
+            self.show(note=str(exc))
+            return None
+        finally:
+            self.lock.release()
+
+    def put_in(self, patch: Path, number: str, what: str, free: Callable[[], bool] = lambda: True) -> dict[str, Any] | None:
+        """You clicked Install under a repair."""
+        def change() -> None:
+            try:
+                self.git("apply", "--index", "--3way", str(patch))
+            except Trouble:
+                raise Trouble("Blackbird has changed since, so this repair no longer fits.") from None
+            self._as("commit", "--quiet", "-m", f"Repaired: {what}", "-m", MARK + number)
+        return self._change("repairing", change, "Repaired", free)
+
+    def take_out(self, number: str, free: Callable[[], bool] = lambda: True) -> dict[str, Any] | None:
+        """You clicked Take back: the repairs after it stay."""
+        def change() -> None:
+            mine = self.repairs()
+            if number not in [n for _, n in mine] or not all(n for _, n in mine):
+                raise Trouble("It is not there any more.")
+            at = [n for _, n in mine].index(number)
+            self.git("reset", "--quiet", "--hard", f"{mine[at][0]}~1")
+            if self._put_back_on(mine[at + 1:]):
+                raise Trouble("A later repair needs it. Take that back first.")
+        return self._change("repairing", change, "Taken back", free)
+
     def install(self, free: Callable[[], bool] = lambda: True) -> dict[str, Any] | None:
         """Get the new version and put it in place. The answer says what is to be started again; None: all is as it was, and the note says why."""
         if not self.lock.acquire(blocking=False):
@@ -132,22 +228,32 @@ class Updates:
             self.show("updating")
             self.fetch()
             old = self.git("rev-parse", "HEAD")
-            if self.git("rev-parse", "@{u}") == old:
+            mine_too = self.repairs()
+            if not self.git("rev-list", "HEAD..@{u}"):
                 self.new = []
                 self.show(note="Up to date")
                 return None
             changed = [name.strip() for name in self.git("diff", "--name-only", "HEAD").splitlines()]
-            if [name for name in changed if name != YOURS] or self.git("rev-list", "@{u}..HEAD"):
+            if [name for name in changed if name != YOURS] or not all(number for _, number in mine_too):
                 raise Trouble(BY_HAND)
             while not free():  # what you have asked for is done first
                 time.sleep(0.2)
             if changed:
                 mine = words.read_bytes()
                 self.git("checkout", "--quiet", "HEAD", "--", YOURS)
-            self.git("merge", "--quiet", "--ff-only", "@{u}")
+            if mine_too:
+                self.git("reset", "--quiet", "--hard", "@{u}")
+                self._put_back_on(mine_too)
+            else:
+                self.git("merge", "--quiet", "--ff-only", "@{u}")
             if mine is not None:
                 words.write_bytes(mine)
             tried = self.try_it(old)
+            if not tried.get("ok") and mine_too:  # perhaps one of its own repairs does not go with it: the new version matters more
+                self.git("reset", "--quiet", "--hard", "@{u}")
+                if mine is not None:
+                    words.write_bytes(mine)
+                tried = self.try_it(old)
             if not tried.get("ok"):
                 raise Trouble(OLD_ONE)
             self.new = []

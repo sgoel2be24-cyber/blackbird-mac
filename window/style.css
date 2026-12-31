@@ -134,6 +134,7 @@ li:is(:hover, :focus-within) > .acts button { opacity: 1 !important; }
 .end { justify-content: center; margin-top: 32px; }
 #past h2, #saved h2 { font-size: 12px; font-weight: 400; color: var(--soft); margin: 28px 0 12px; }
 #past h2:first-child { margin-top: 0; }
+#repairs { margin-bottom: 28px; }
 #saved form[hidden] + h2 { margin-top: 0; }
 #saved .end { margin-top: 20px; }
 #past h2:has(+ .sum) { margin-bottom: 4px; }

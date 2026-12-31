@@ -269,6 +269,7 @@ function drawUpdate({ version, new: news, doing, note }) {
   $("update").disabled = works;
   $("update").textContent = works ? "Updating" : "Update";
   const good = /^Up/.test(note);  // "Up to date", "Updated"; anything else is why it did not work
+  if (doing === "repairing") { updating = true; return; }  // a repair is put in or taken back: said only when that does not work
   $("version").replaceChildren(el("li", {}, el("strong", { textContent: "Version" }),
     el("small", { textContent: note && !good ? note : news.length ? `New: ${news.join(", ")}` : [version, note.toLowerCase()].filter(Boolean).join(", ") }),
     el("p", { className: "words" }, el("button", { disabled: !!doing, className: news.length ? "main" : "", textContent: works ? "Updating" : doing ? "Looking" : news.length ? "Update" : "Check",
@@ -279,6 +280,34 @@ function drawUpdate({ version, new: news, doing, note }) {
   if (doing === "reopening") app("quit");  // the app itself is new, too: Python opens it again
 }
 $("update").onclick = () => python("update");
+
+// ---------------------------------------------------------------- repairing itself (blackbird-repair.py)
+
+let repair = { doing: "", note: "", ready: null, faults: 0, done: [], week: "", worse: "" };
+const mend = (what, id) => python(what ? `repair_${what}` : "repair", { id });
+/** Among what went wrong: the repair that waits for you, the round under way, what is in place, and how the week went. */
+function drawRepair() {
+  const { doing, note, ready, faults, done, week } = repair, rows = [];
+  const row = (what, more, ...buttons) => rows.push(el("li", {}, el("strong", { textContent: what }), more ? el("small", { textContent: more }) : null, buttons.length ? el("p", { className: "words" }, ...buttons) : null));
+  const button = (text, what, id, main = false) => el("button", { textContent: text, className: main ? "main" : "", onclick: event => { event.target.disabled = true; mend(what, id); } });
+  if (ready) row(ready.what, `Passed ${ready.tests.toLocaleString()} tests and your last ${ready.requests.toLocaleString()} requests`, button("Install", "install", ready.id, true), button("Not now", "drop"));
+  if (doing) row("Repairing", doing, button("Stop", "stop"));
+  if (onlyWrong() && !doing && !ready && (faults || note)) row("Repair what went wrong", note || "Opus looks for the cause. Takes some minutes and some of your Claude plan.", ...(faults ? [button("Repair", "")] : []));
+  if (onlyWrong()) {
+    for (const { id, what, t } of [...done].reverse()) row(what, `Repaired on ${new Date(t * 1000).toLocaleDateString([], { day: "numeric", month: "long" })}`, button("Take back", "back", id));
+    if (week) rows.push(el("li", {}, el("small", { textContent: week })));
+  }
+  $("repairs").replaceChildren(...rows);
+  alertWith("repair");  // (it stands here)
+  $("repairs").hidden = !rows.length;
+}
+function repairs(event) {
+  repair = event;
+  if (view === "history") drawPast();
+  alertWith("repair", event.ready && view !== "history" ? `Repaired: ${event.ready.what}` : "", "Install", () => mend("install", event.ready.id), true);
+  const last = event.done.find(({ id }) => id === event.worse);
+  alertWith("worse", last ? `More goes wrong since this repair: ${last.what}` : "", "Take back", () => mend("back", last.id), true);
+}
 
 /** What holds Blackbird back on this Mac: one line, and below it only what is wrong. */
 function drawCheck({ line, wrong, getting, got }) {
@@ -387,8 +416,10 @@ $("only").onclick = () => { $("only").setAttribute("aria-pressed", String(!onlyW
 const onlyWrong = () => $("only").getAttribute("aria-pressed") === "true";
 function drawPast() {
   const went = past.filter(entry => SIGNS[entry.sign]).length, focus = document.activeElement?.dataset?.t;
-  if (!went) $("only").setAttribute("aria-pressed", "false");
-  $("only-label").hidden = !went;
+  const mended = repair.done.length || repair.doing || repair.ready;
+  if (!went && !mended) $("only").setAttribute("aria-pressed", "false");
+  $("only-label").hidden = !went && !mended;
+  drawRepair();
   $("only").textContent = `What went wrong ${went}`;
   const wanted = $("find").value.trim().toLowerCase(), days = new Map();
   const here = new Set(past.map(entry => entry.t)), older = wanted && found.text.toLowerCase() === wanted ? found.list.filter(entry => !here.has(entry.t)) : [];
@@ -483,6 +514,7 @@ const on = {
   found: event => { found = event; if (view === "history") drawPast(); },
   history: event => { past = event.list; if (view === "history") drawPast(); },
   update: drawUpdate,
+  repair: repairs,
   check: drawCheck,
   words: event => { $("words").value = event.text.trimEnd(); },
   watches: event => drawWatches(event.list),

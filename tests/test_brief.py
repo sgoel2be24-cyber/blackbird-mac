@@ -45,6 +45,9 @@ for piece, long, short in [
     ("I did not {", "I did not click Skip: it is covered.", "Didn't work"), ("I can do that while I listen: ", "I can do that while I listen: turn that on (fn twice), then say it again.", "Turn listening on first"),
     ("I can't click or type yet, ", sd.CANNOT, "Not allowed yet: press Fix"), ("Claude is signed out.", "Claude is signed out.", "Signed out"), ("Claude Code is signed out, ", "Claude Code is signed out, so only ⚡ instant commands work. Sign in with the button here, then carry on.", "Signed out"),
     ("Claude cannot be reached: ", "Claude cannot be reached: there is no internet connection. ⚡ instant commands still work; try this again in a moment.", "No internet"),
+    ("Claude's limit is reached", "Claude's limit is reached until 5:30 PM.", "Limit until 5:30 PM"), ("Claude's limit is reached", "Claude's limit is reached.", "Limit reached"),
+    ("I'm looking for the cause. ", "I'm looking for the cause. It takes some minutes, and I'll tell you.", "Repairing"), ("A repair is ready. ", "A repair is ready. It waits in History, under What went wrong.", "Repair ready"),
+    ("This copy did not come from GitHub, so I can't repair it.", "This copy did not come from GitHub, so I can't repair it.", "Can't repair this copy"),
     ("Claude is not answering: it is too busy", "Claude is not answering: it is too busy at the moment. ⚡ instant commands still work; try this again in a moment.", "Claude is busy"),
     ("\"Claude is not answering.\"", "Claude is not answering. ⚡ instant commands still work; try this again in a moment.", "Claude isn't answering"), ("Not done either, say it again ", "Not done either, say it again when Claude answers: “open notes”", "Say it again later"),
 ]:

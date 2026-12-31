@@ -65,6 +65,10 @@ while True:
     seen = sum(line.startswith("ask ") and line.endswith(q) for line in log.read_text().splitlines())
     if "HANG" in q or ("ONCE" in q and seen < 2):
         stop.wait(); result(False); continue
+    if "NO-NET" in q: say({"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10, "error_status": None, "error": "unknown"}); stop.wait(); result(False); continue
+    if "ALL-LIMIT" in q:
+        said = "You've hit your session limit · resets 5:30pm (Europe/Berlin)"
+        say({"type": "assistant", "message": {"content": [{"type": "text", "text": said}]}}); say({"type": "result", "subtype": "success", "is_error": True, "result": said, "num_turns": 1}); continue
     if opus and "LEAVES" in q:
         draws(left=True); stop.wait(); result(False); continue
     if opus and "OPUS-" in q:

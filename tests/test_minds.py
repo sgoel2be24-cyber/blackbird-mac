@@ -227,6 +227,25 @@ trace, shown, _ = ask(m, "and now"); check("... which knows what was before", tr
 m.think_with(True); check("... and on again", type(m.haiku) is sd.Sonnet); ask(m, "hello again"); check("... it goes on", "and now" in asked()[-1], asked()[-1])
 was = sd.WINDOW.settings; sd.WINDOW.settings = lambda: was() | {"smart": False}; off = sd.Minds(); check("switched off, it starts with Haiku, and stays so", type(off.haiku) is sd.Haiku and (off._step_up() or type(off.haiku) is sd.Haiku)); sd.WINDOW.settings = was
 
+# ---------------------------------------------------------------- Claude cannot be had now: no internet, or the limit of your plan
+for said, short in (("You've hit your session limit · resets 5:30pm (Europe/Berlin)", "Limit until 5:30 PM"), ("You've hit your limit · resets 5pm", "Limit until 5 PM"), ("You've hit your weekly limit · resets Jan 3, 9am (UTC)", "Limit until Jan 3, 9 AM"),
+                    ("You've hit your weekly limit · resets Mon 12:00am", "Limit until Mon 12 AM"), ("5-hour limit reached ∙ resets 3am", "Limit until 3 AM"), ("You've hit your limit", "Limit reached")):
+    check(f"{said!r}: {short}", sd.WINDOW.brief(sd.limit_reached(said)) == short, sd.limit_reached(said))
+check("the speed limit is no such thing", not sd.limit_reached("The speed limit there is 50.") and not sd.limit_reached("API Error: something odd"))
+clock = time.localtime(); half = f"until {(clock.tm_hour + 1) % 12 or 12}:30 {'AP'[(clock.tm_hour + 1) % 24 >= 12]}M."
+check("when it ends is known", 1700 < sd.Away.ends("x " + half) - time.time() < 5500 and sd.Away.ends("until Jan 3, 9 AM.") is None, (half, sd.Away.ends("x " + half)))
+real, there = sd.reachable, [False]; sd.reachable = lambda: there[0]; m.down_until = m.rest_until = 0.0; m.ended -= 60; m.think_with(True); ask(m, "a last one with internet")
+trace, shown, took = ask(m, "NO-NET open the map"); check(f"no internet: said after {took:.2f} s, not after ten", trace["away"] == sd.NO_NET and not trace["ok"] and took < .6 and len(shown) == 1 and "no internet" in shown[0], (took, shown, trace))
+n = len(asked()); trace, shown, took = ask(m, "click on the first mail"); check("... the next one at once, without asking", len(asked()) == n and took < .05 and "no internet" in shown[0] and trace["reply"] is None, (took, shown))
+trace, shown, took = ask(m, "he said it was fine by him"); check("... and no word when people only talk", shown == [] and len(asked()) == n, shown)
+check("... nor is anything thought about ahead", m.prefetch("click on the first mail", "click on the first mail") is False)
+there[0] = True; trace, shown, took = ask(m, "click on the second mail"); check("the internet is back: it is asked again", trace["reply"] == "Fine." and len(asked()) == n + 1 and m.away.why == "", (shown, trace))
+trace, shown, took = ask(m, "ALL-LIMIT open the map"); check("the limit of the whole plan: said once, in short", trace["away"] == "Claude's limit is reached until 5:30 PM." and trace["reply"] is None and shown[-1].startswith("  ✗ Claude's limit is reached until 5:30 PM."), shown)
+n = len(asked()); trace, shown, took = ask(m, "open the second result"); check("... then Claude is left alone", len(asked()) == n and took < .05 and "limit" in shown[0], shown)
+m.away.ask_at = time.time() - 1; trace, shown, _ = ask(m, "open the third result"); check("... tried again after five minutes, with Sonnet again", trace["reply"] == "Fine." and len(asked()) == n + 1 and type(m.haiku) is sd.Sonnet, (shown, m.haiku.NAME))
+m.away.begins("Claude's limit is reached until 5:30 PM."); m.away.over = time.time() - 1; check("... and as soon as it is over", m.away.now() == "")
+sd.reachable = real
+
 # "faster" is told to Haiku while it goes on; what builds in Blender reads no such note, so there it stops and goes on (review of 2026-12-24)
 was = m.now, m.haiku.tell, m.opus.tell, sd._front_app; told = []
 m.haiku.tell = m.opus.tell = lambda text: told.append(text) or True

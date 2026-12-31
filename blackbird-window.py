@@ -142,7 +142,9 @@ def polite(actuator: Any, panel: Panel) -> Any:
 # answers: a question from blackbird, the answer to yours, or what went wrong shows for a few seconds. better: notice what went wrong (blackbird-notice.py).
 # memory: a new conversation is told where you left off (blackbird-memory.py)
 DEFAULTS = {"speak": False, "voice": True, "whisper": True, "autohide": True, "popup": False, "bar": False, "answers": True, "saved": [],
-            "better": True, "memory": True, "glow": True, "glow_shape": "veil", "glow_color": "mist", "glow_spot": "corner", "glow_motion": "lively", "smart": True}
+            "better": True, "memory": True, "glow": True, "glow_shape": "veil", "glow_color": "mist", "glow_spot": "corner", "glow_motion": "lively", "smart": True,
+            "repair": False}
+# repair: once a day, while nobody needs the Mac, it looks for the cause of what went wrong (blackbird-repair.py). What it finds waits for your click
 # smart: Sonnet 5.6 thinks; off: Haiku 5.5, which uses less of your Claude plan's limit
 # glow: the animation that floats over your windows while blackbird listens and works, and what you can choose about it
 CHOICES = {"glow_shape": ("veil", "drift", "dune"), "glow_color": ("moon", "mist", "sage", "dawn", "lilac", "lagoon"), "glow_spot": ("corner", "top", "bottom"),
@@ -197,7 +199,7 @@ def _load(name: str):
     return module
 
 
-NOTICE, MEMORY, LEARN, UPDATE, CHECK = _load("notice"), _load("memory"), _load("learn"), _load("update"), _load("check")
+NOTICE, MEMORY, LEARN, UPDATE, CHECK, REPAIR = _load("notice"), _load("memory"), _load("learn"), _load("update"), _load("check"), _load("repair")
 History, HISTORY_MOST = MEMORY.History, MEMORY.SHOWN
 
 
@@ -280,6 +282,9 @@ _BRIEF: list[tuple[re.Pattern[str], str]] = [(re.compile(form, re.S), short) for
     (r"Remembering is switched off in Settings\.", "Memory is off"),
     (r"Nothing yet\. .*", "Nothing yet"),
     (r"Nothing new\. .*", "Nothing new"),
+    (r"I'm looking for the cause\. .*", "Repairing"),
+    (r"A repair is ready\. .*", "Repair ready"),
+    (r"This copy did not come from GitHub, so I can't repair it\.", "Can't repair this copy"),
     (r"I couldn't ask Haiku just now\. .*", "Try again later"),
     (r"You told me:\n(.*?)\nI learned by myself:\n(.*)", r"\1\n\2"),
     (r"(?:You told me|I learned by myself):\n(.*)", r"\1"),
@@ -306,6 +311,8 @@ _BRIEF: list[tuple[re.Pattern[str], str]] = [(re.compile(form, re.S), short) for
     (r"I can do that while I listen: .*", "Turn listening on first"),
     (r"Claude(?: Code)? is signed out.*", "Signed out"),
     (r"Claude cannot be reached: .*", "No internet"),
+    (r"Claude's limit is reached until (.+)\.", r"Limit until \1"),
+    (r"Claude's limit is reached\.", "Limit reached"),
     (r"Claude is not answering: it is too busy.*", "Claude is busy"),
     (r"Claude is not answering.*", "Claude isn't answering"),
     (r"Not done either, say it again .*", "Say it again later"),
@@ -760,6 +767,8 @@ class Bridge:
     checked: dict[str, Any] = {}  # what holds blackbird back on this Mac (blackbird-check.py)
     getting = got = ""  # the speech models are on their way, and how that went
 
+    book: Any = None  # what it repairs in itself (blackbird-repair.py)
+
     def __init__(self) -> None:
         self.lock = threading.Lock()
         out = os.dup(1)
@@ -787,6 +796,8 @@ class Bridge:
         self.meant = ""          # what you asked for once more with a click: no sign that it went wrong
         self.live: Any = None
         self.updates = UPDATE.Updates(tell=self.tell_update)
+        self.book, self.mending = REPAIR.Book(S["LIVE_DIR"] / "repair"), None  # what it repairs in itself, and the round that is under way
+        self.shown_repair: dict[str, Any] = {}
         self.voice: Any = None
         self.haiku: Any = None
         self.asked_for = ("", 0)  # the text being written, for the preview
@@ -878,7 +889,9 @@ class Bridge:
             and S["worth_saying"](reply or "", record["text"], {"steps": did, "ok": ok})
         record.update(seconds=seconds, reply=reply or record.pop("answer", "") or "")
         record.pop("answer", None)
-        meant = record.pop("meant", False)
+        meant, why = record.pop("meant", False), reason(record.pop("why", "") or failed)
+        if not ok and why and not record.get("away"):
+            record["why"] = why  # (what is repaired by itself has to know it)
         hello = bool(S["greets"](record["text"])) and not record["steps"]
         if hello or not self.settings["memory"]:  # (a greeting is nothing to come back to)
             record["off"] = True
@@ -933,6 +946,8 @@ class Bridge:
             return "what I learned", lambda: self.learned.answer() or "Nothing yet. I look once a day, while you're away. Say “learn now” and I do it at once."
         if what == "learn":
             return "learn from what you said", self.learn_now
+        if what == "repair":
+            return "repair what went wrong", self.repair_now
         if what == "drop":
             return f"forget “{which['text']}”", lambda: self.unnote(which["t"])
 
@@ -1012,6 +1027,14 @@ class Bridge:
         if new is None:
             return "I couldn't ask Haiku just now. Try again later."
         return "I learned:\n" + "\n".join(f"{LEARN.says(t).rstrip('.')}." for t in new) + "\nIt stands in Saved, with Forget." if new else "Nothing new. I have to see a thing twice, a habit three times."
+
+    def repair_now(self) -> str:
+        if not self.updates.possible():
+            return "This copy did not come from GitHub, so I can't repair it."
+        if self.book.read().get("ready"):
+            return "A repair is ready. It waits in History, under What went wrong."
+        threading.Thread(target=self.mend, daemon=True).start()
+        return "I'm looking for the cause. It takes some minutes, and I'll tell you."
 
     def learn_by_itself(self) -> None:
         """Once a day, when nobody needs the Mac."""
@@ -1119,6 +1142,10 @@ class Bridge:
                 record["stopped"] = True
             elif kind in ("error", "blocked"):
                 record["ok"] = False
+                if what.get("away"):  # Claude cannot be had now: nothing that blackbird could learn from
+                    record["away"] = True
+                else:
+                    record["why"] = what.get("text", "")
             elif kind == "result":  # (a later one that is good puts it right)
                 why = what.get("why") or ""
                 record["failed"] = "" if why.startswith(("came up: ", "Stopped: ")) else why
@@ -1223,6 +1250,7 @@ class Bridge:
         self.emit("state", **self.state())
         if self.updates and self.updates.possible():
             self.emit("update", **self.updates.state())
+            threading.Thread(target=self.show_repair, args=(True,), daemon=True).start()
         if self.checked:
             self.emit("check", **self.checked)
         self.emit("watches", list=[S["watch_card"](w) for w in S["list_watches"]()])
@@ -1293,6 +1321,9 @@ class Bridge:
             self.past.clear()
             self.noticed.clear()
             self.learned.clear()
+            if self.book and self.book.path.exists():
+                self.book.change(tried={}, note="")  # (they are known by your words)
+                (self.book.folder / "last.txt").unlink(missing_ok=True)
             self.show_notes()
             self.place = {}
             threading.Thread(target=self.forget_talk, daemon=True).start()
@@ -1304,6 +1335,8 @@ class Bridge:
             threading.Thread(target=self.updates.look, args=(True,), daemon=True).start()
         elif what == "update":
             threading.Thread(target=self.update, daemon=True).start()
+        elif what in ("repair", "repair_stop", "repair_install", "repair_drop", "repair_back"):
+            threading.Thread(target=self.repair, args=(what[7:], str(message.get("id") or "")), daemon=True).start()
         elif what == "check":
             threading.Thread(target=self.check, daemon=True).start()
         elif what == "fix":
@@ -1319,6 +1352,74 @@ class Bridge:
         if done and done.get("app"):
             subprocess.Popen(["/bin/sh", "-c", f'while kill -0 {os.getppid()} 2>/dev/null; do sleep 0.2; done; open "$0"', str(APP)],
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+    # repairing itself
+
+    def repair(self, what: str, number: str = "") -> None:
+        """The buttons: "" Repair, "stop", "install", "drop" (Not now), "back" (Take back)."""
+        free = lambda: not self.live.busy()
+        if what == "":
+            self.mend()
+        elif what == "stop":
+            (self.book.folder / "stop").touch()
+        elif what == "drop":
+            self.book.change(ready=None)
+        elif what == "back":
+            self.updates.take_out(number, free)
+        elif ready := self.book.read().get("ready"):
+            patch = self.book.folder / f"{ready['id']}.patch"
+            if self.updates.put_in(patch, ready["id"], ready["what"], free) is None and self.updates.note != UPDATE.BY_HAND:
+                self.book.change(ready=None)  # (it fits no more: the note says so)
+        self.show_repair()
+
+    def mend(self, by_itself: bool = False) -> None:
+        """One round, in a process of its own. Returns when it is over; the window sees how it goes."""
+        if self.mending is not None and self.mending.poll() is None or not self.updates.possible():
+            return
+        self.book.change(doing="Starting", note="")
+        self.mending = subprocess.Popen([sys.executable, "-I", str(HERE / "blackbird.py"), "--repair", *(["by-itself"] if by_itself else [])],
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        while self.mending.poll() is None:
+            self.show_repair()
+            time.sleep(0.4)
+        if self.book.read().get("doing"):
+            self.book.change(doing="", note="It broke off")
+        self.show_repair()
+        if ready := self.book.read().get("ready"):
+            self.mention(f"repair {ready['id']}", "Repair ready")
+
+    def show_repair(self, all_of_it: bool = False) -> None:
+        """For the window: what is being done, what waits for your click, what is in place, and how the week went."""
+        try:
+            state, done = self.book.read(), [r for r in self.updates.repaired() if r["id"]]
+        except UPDATE.Trouble:
+            return
+        lines, signs, now = self.past.lines(), dict(self.noticed.signs), time.time()
+        ready = state.get("ready")
+        if ready and ready["id"] in {r["id"] for r in done}:
+            ready = None
+            self.book.change(ready=None)
+        works = self.mending is not None and self.mending.poll() is None
+        faults = [] if works or ready else REPAIR.problems(LEARN.material(lines, now, S["PIECE"]), signs, LEARN, state.get("tried") or {}, now)
+        shows = {"doing": state.get("doing", "") if works else "", "note": state.get("note", ""), "ready": ready and {k: ready[k] for k in ("id", "what", "tests", "requests")}, "faults": len(faults),
+                 "done": [{k: r[k] for k in ("id", "what", "t")} for r in done], "week": REPAIR.week(lines, signs, now),
+                 "worse": done[-1]["id"] if done and REPAIR.got_worse(lines, signs, done[-1]["t"], now) else ""}
+        if all_of_it or shows != self.shown_repair:
+            self.shown_repair = shows
+            self.emit("repair", **shows)
+
+    def repair_by_itself(self) -> None:
+        """Once a day, when nobody needs the Mac: only if you have switched it on, and not while one waits for your click."""
+        while True:
+            time.sleep(300)
+            try:
+                state = self.book.read()
+                if self.settings["repair"] and self.settings["better"] and not state.get("ready") and time.time() - float(state.get("last") or 0) > 20 * 3600 and not self.learning.locked() and self.nobody_needs_it():
+                    if REPAIR.problems(LEARN.material(self.past.lines(), time.time(), S["PIECE"]), dict(self.noticed.signs), LEARN, state.get("tried") or {}, time.time()):
+                        self.mend(by_itself=True)
+                self.show_repair()
+            except Exception as error:
+                print(f"repairing: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
 
     # what holds it back on this Mac
 
@@ -1479,6 +1580,7 @@ def run_window(bridge: Bridge, handle, haiku: Any, notify_to: dict[str, Any]) ->
         threading.Thread(target=bridge.keep_checking, daemon=True).start()
         if bridge.updates.possible():
             threading.Thread(target=bridge.updates.keep_looking, daemon=True).start()
+            threading.Thread(target=bridge.repair_by_itself, daemon=True).start()
     bridge.emit("ready")
     bridge.hello()
     keys = S["TalkSocket"](lambda: bridge.talk(True), lambda: bridge.talk(False), bridge.toggle) if bridge.bar.works() else None  # (else the app has it)
@@ -1490,6 +1592,29 @@ def run_window(bridge: Bridge, handle, haiku: Any, notify_to: dict[str, Any]) ->
         live.stop(quiet=True)
         voice.close()
         haiku.stop()
+
+
+# ---------------------------------------------------------------- repairing itself
+
+
+def repair_round(by_itself: bool = False, say=lambda text: print(text, flush=True)) -> int:
+    """One round in a process of its own, started by the window. By itself: it ends when you come back to the Mac."""
+    import Quartz
+
+    folder, parent, began = S["LIVE_DIR"] / "repair", os.getppid(), time.time()
+    stop, looked = folder / "stop", [0.0, False]
+
+    def over() -> bool:
+        if time.monotonic() - looked[0] > 0.5:
+            back = by_itself and Quartz.CGEventSourceSecondsSinceLastEventType(Quartz.kCGEventSourceStateCombinedSessionState, 0xFFFFFFFF) < 3
+            looked[:] = time.monotonic(), back or os.getppid() != parent or stop.exists() and stop.stat().st_mtime > began
+        return looked[1]
+    LEARN.make(S["LIVE_DIR"] / "learned.json", MEMORY)
+    asked = LEARN.material(History(S["LIVE_DIR"] / "history.jsonl").lines(), began, S["PIECE"])
+    noticed = NOTICE.Noticed(S["LIVE_DIR"] / "noticed.json", S["asks_you"], lambda text: text.startswith(S["PIECE"]))
+    ready = REPAIR.Round(HERE, asked, dict(noticed.signs), LEARN, over, say).go()
+    say(f"✓ {ready['what']}" if ready else REPAIR.Book(folder).read().get("note") or "Nothing to repair")
+    return 0
 
 
 # ---------------------------------------------------------------- building the app

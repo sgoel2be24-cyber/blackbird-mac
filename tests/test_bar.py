@@ -258,7 +258,7 @@ check("... the next one can: nothing", turn(sd.PIECE + "then the network", lambd
 check("... then one again, and small talk: nothing", turn(sd.PIECE + "then the model", missed, "") == "" and turn(sd.PIECE + "nice weather today", lambda: (step("act", "that was all"), result()), "") == "", now())
 check("... but two in a row: why", turn(sd.PIECE + "then the client", missed, "") == "The Excalidraw page is still loading", now())
 check("... and at once when Claude cannot be reached", turn(sd.PIECE + "then the client", lambda: b.line("  Haiku error: API Error: 529 Overloaded"), None) == "Claude is busy", now()); b.missed = 0
-check("the history keeps what it kept before", set(b.past.all()[-1]) == {"t", "text", "steps", "who", "ok", "seconds", "reply"}, b.past.all()[-1])
+check("the history keeps what it kept before, and why it went wrong", set(b.past.all()[-1]) == {"t", "text", "steps", "who", "ok", "seconds", "reply", "why"} and "Overloaded" in b.past.all()[-1]["why"], b.past.all()[-1])
 
 ill = {"  🎙 the microphone sends only silence. Allow Blackbird in System Settings → Privacy & Security → Microphone, then start blackbird again.": "The microphone is silent", "  🎙 microphone problem: no input device": "Check the microphone",
        "  🎙 could not listen again: no microphone": "Check the microphone", "  🎙 listening stopped for good; typing still works. Type blackbird --voice to start afresh.": "Check the microphone"}
