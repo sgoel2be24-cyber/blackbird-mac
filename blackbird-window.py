@@ -480,6 +480,7 @@ class Bar:
         self.sent: dict[str, Any] = {"shown": False, "glow": ""}
         self.tries = 0.0                          # until then the animation is there because you are choosing how it looks
         self.demo = False                         # ... how strongly it moves with your voice: with a pretended one
+        self.moved = 0.0                          # how loud it was when the animation was last told
         self.under: bool | None = None            # is it dark where the animation floats? (None: as the Mac's own look)
         self.asked_eyes: Any = None
         self.loudness = Loudness()
@@ -626,7 +627,9 @@ class Bar:
         if kind == "level":
             voice = what["voice"] if "voice" in what else self.loudness(what["value"])
             # (also while it works: you go on talking then. Not while it speaks: that would be its own voice)
-            if self.sent.get("lamp") == "listening" and self.sent["shown"] or self.sent["glow"] and not getattr(self.bridge.voice, "speaking", False):
+            shows = self.sent.get("lamp") == "listening" and self.sent["shown"]
+            if (shows or self.sent["glow"] and not getattr(self.bridge.voice, "speaking", False)) and (shows or voice or self.moved):  # (silence is told once, not twenty times a second)
+                self.moved = voice
                 self.tell(level=round(min(1.0, what["value"] ** 0.5 * 3.2), 3), voice=voice)
             return
         if kind == "hearing":
@@ -736,7 +739,8 @@ class Bar:
             self.wake.clear()
             time.sleep(0.012)  # what comes together is drawn once
             try:
-                self.draw()
+                with S["swept"]():
+                    self.draw()
             except Exception:
                 time.sleep(0.2)
 
@@ -1145,7 +1149,8 @@ class Bridge:
             if now != was:
                 was = now
                 self.emit("state", **now)
-            watches = [S["watch_card"](w) for w in S["list_watches"]()]
+            with S["swept"]():
+                watches = [S["watch_card"](w) for w in S["list_watches"]()]
             if watches != watched:
                 watched = watches
                 self.emit("watches", list=watches)
@@ -1351,7 +1356,8 @@ class Bridge:
         time.sleep(first)
         while True:
             if self.live is None or self.live.current is None:  # (nothing you asked for waits for it)
-                self.check()
+                with S["swept"]():
+                    self.check()
             time.sleep(every)
 
     def fix(self, what: str) -> None:
@@ -1382,7 +1388,8 @@ class Bridge:
                 continue
             if isinstance(message, dict):
                 try:
-                    self.do(message)
+                    with S["swept"]():
+                        self.do(message)
                 except Exception as exc:
                     self.emit("problem", text=str(exc))
 
@@ -1464,6 +1471,8 @@ def run_window(bridge: Bridge, handle, haiku: Any, notify_to: dict[str, Any]) ->
     threading.Thread(target=bridge.preview, daemon=True).start()
     threading.Thread(target=S["warm_reader"], daemon=True).start()
     S["stay_warm"](haiku, live)
+    if (eyes := S.get("EYES")) is not None:
+        eyes.needed = lambda: bool(PANEL_STATE()) or live.busy()
     if not S["DRY"]:
         threading.Thread(target=bridge.sum_up_days, daemon=True).start()
         threading.Thread(target=bridge.learn_by_itself, daemon=True).start()

@@ -405,7 +405,7 @@ final class Glow: NSObject {
     }
 
     func take(_ what: [String: Any]) {
-        if let voice = what["voice"] as? Double { loud = Float(min(1, max(0, voice))); heard = CACurrentMediaTime() }
+        if let voice = what["voice"] as? Double { loud = Float(min(1, max(0, voice))); if voice > 0 { heard = CACurrentMediaTime() } }
         if let color = what["color"] as? String { self.color = color }
         if let shape = what["shape"] as? String, SHAPES.contains(shape) { self.shape = shape }
         if let motion = MOTIONS[what["motion"] as? String ?? ""] { moves.motion = motion }
@@ -468,9 +468,19 @@ final class Glow: NSObject {
         panel.orderFrontRegardless()
         last = 0
         let beat = view.displayLink(target: self, selector: #selector(tick))
-        beat.preferredFrameRateRange = ProcessInfo.processInfo.isLowPowerModeEnabled ? CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30) : CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        calm = false
+        heard = max(heard, CACurrentMediaTime() - Glow.REST + 1.5)  // it gathers from its dots first
+        pace(beat)
         beat.add(to: .main, forMode: .common)
         link = beat
+    }
+
+    /// Thirty pictures a second when nobody has said anything for a moment: it moves so slowly then that nobody can tell, and it costs half
+    /// (it stays there for as long as blackbird listens, for hours too). Sixty again with the first sound.
+    static let REST = 4.0
+    var calm = false
+    func pace(_ beat: CADisplayLink) {
+        beat.preferredFrameRateRange = calm || ProcessInfo.processInfo.isLowPowerModeEnabled ? CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30) : CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
     }
 
     /// Someone who says two short sentences, over and over: to show in the settings how strongly it moves.
@@ -484,6 +494,8 @@ final class Glow: NSObject {
     @objc func tick(_ beat: CADisplayLink) {
         let now = beat.targetTimestamp, dt = Float(last == 0 ? 1.0 / 60 : min(0.05, now - last)), still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         last = now
+        let quiet = state == "listen" && !demo && moves.look.gone == 0 && CACurrentMediaTime() - heard > Glow.REST
+        if quiet != calm { calm = quiet; pace(beat) }
         moves.step(dt, state: state, loud: demo ? pretended(now) : CACurrentMediaTime() - heard < 0.6 ? loud : 0, still: still)
         tone = ease(tone, dark ? 1 : 0, dt, 0.25)
         let leaves = state.isEmpty || drawn != shape

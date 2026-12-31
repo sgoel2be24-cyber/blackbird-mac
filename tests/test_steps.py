@@ -433,7 +433,7 @@ check("... blackbird's own voice is not counted, nor silence", not sd.sound_hear
 def someone(remarks, submit, acted=-1e9):
     me = types.SimpleNamespace(remarks=remarks, told_at=-1e9, PERHAPS=sd.Voice.PERHAPS, RATHER=sd.Voice.RATHER, printer=types.SimpleNamespace(line=lambda t: None),
                                live=types.SimpleNamespace(standing=None, acted_at=acted, expects_answer=lambda: False, submit=submit, think_ahead=lambda c, aloud: submit(c, aloud=aloud)))
-    me._over_sound = types.MethodType(sd.Voice._over_sound, me)
+    me._over_sound, me._faint = types.MethodType(sd.Voice._over_sound, me), lambda clause, count=True: ""  # (test_quiet.py)
     return me
 
 

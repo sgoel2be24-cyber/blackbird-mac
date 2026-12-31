@@ -168,7 +168,7 @@ These run at once, without a model. Anything else goes to Claude, which can use 
 | Menus | the name of any command in the app's menus: "duplicate this tab", "new folder" |
 | Apps and places | "open Chrome", "quit Calculator", "hide this app", "open downloads", "open wifi settings", "turn the wifi off and on again" |
 | The Mac | "brightness 40", "dark mode", "volume up", "take a screenshot", "lock the screen", "what time is it", "battery", "what's 15 percent of 240" |
-| Timers | "set a timer for 5 minutes", "remind me in 20 minutes to call Anna", "remind me at 6 to …" (up to 8 hours ahead), "remind me every 20 minutes to drink water", "how much time is left", "cancel the timer". They run inside blackbird: quit it, and they are gone |
+| Timers | "set a timer for 5 minutes", "remind me in 20 minutes to call Anna", "remind me at 6 to …" (up to 8 hours ahead), "remind me every 20 minutes to drink water", "set an alarm for 6:30", "wake me up in ten minutes", "how much time is left", "cancel the timer". They run inside blackbird: quit it, and they are gone |
 | Text | "delete the last word", "new line", "save this", "find invoice on this page", "replace Monday with Tuesday", "make a new note", "send it" |
 | Save questions | "save", "don't save", "cancel", "quit Blender without saving" |
 | Claude | "open Claude desktop", "new Claude chat" |
@@ -227,7 +227,7 @@ Things worth knowing when you talk:
 
 ```bash
 PY=~/.local/share/uv/tools/localdive/bin/python
-for t in watcher screen_rule talkkey speed minds mac in_the_way blender hands moves ears window bar steps pen dictation everyday context; do $PY tests/test_$t.py & done; wait
+for t in watcher screen_rule talkkey speed minds mac in_the_way blender hands moves ears window bar steps pen dictation everyday context leak quiet phrases; do $PY tests/test_$t.py & done; wait
 ```
 
 `test_hands.py` opens a small Blender window of its own for about 10 seconds and builds in it with simulated keys;

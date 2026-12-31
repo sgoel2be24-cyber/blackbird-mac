@@ -8,6 +8,7 @@ command into steps, or None. The same commands work in Haiku's `act`.
 import base64
 import ctypes
 import datetime
+import difflib
 import io
 import math
 import os
@@ -1323,13 +1324,24 @@ def pick_tab(name: str, all_tabs) -> int | None:
     want = [w for w in re.findall(r"\w+", name.lower()) if w not in _SMALL]
     fits = [i for i, (title, _, _) in enumerate(all_tabs) if want and set(want) <= set(re.findall(r"\w+", title.lower()))] \
         or [i for i, (title, _, _) in enumerate(all_tabs) if want and all(len(w) > 2 and w in title.lower() for w in want)]  # ("the X tab" is none of the inboX)
+    if not fits and want:  # misheard, or spelled another way ("the get hub tab", "Wikipeda"): only when a single one comes that close
+        whole = "".join(want)
+        near = [i for i, (title, _, _) in enumerate(all_tabs) if len(whole) > 4 and any(difflib.SequenceMatcher(None, whole, word).ratio() > 0.83 for word in _joined(title))]
+        fits = near if len(near) == 1 else []
     other = [i for i in fits if not all_tabs[i][2]]
     return (other or fits or [None])[0]
 
 
+def _joined(title: str) -> list[str]:
+    """Its words, and each two together: "Git Hub" is "GitHub"."""
+    words = re.findall(r"\w+", title.lower())
+    return words + [a + b for a, b in zip(words, words[1:])]
+
+
 def to_tab(name: str) -> None:
-    """The tab with this name: in the window in front, else in the browser windows behind it ("go back to the YouTube tab", said in another app)."""
-    now = target()
+    """The tab with this name: in the window in front, else in the browser windows behind it ("go back to the YouTube tab", said in another app).
+    A well-known site that is open nowhere is opened: a person beside you would do that too."""
+    now, seen = target(), []
     try:
         found = tabs() if now is not None else []
     except LookupError:
@@ -1339,6 +1351,7 @@ def to_tab(name: str) -> None:
         if not found[i][2]:
             press(found[i][1])
         return
+    seen += [title for title, _, _ in found]
     for window in S["D"].windows.windows():
         if (window.app or "").lower() not in S["BROWSER_APPS"] or now is not None and window.id == now.id or min(window.box[2:]) < 200:
             continue
@@ -1351,7 +1364,11 @@ def to_tab(name: str) -> None:
             if not found[i][2]:
                 press(found[i][1])
             return
-    raise LookupError(f"no tab here is called {name!r}")
+        seen += [title for title, _, _ in found]
+    if (address := S["SITES"].get(" ".join(name.lower().split()))) is not None:
+        S["_open"](address, now.app if now is not None and (now.app or "").lower() in S["BROWSER_APPS"] else None)
+        return
+    raise LookupError(f"no tab here is called {name!r}" + (f"; there are: {', '.join(repr(title[:40]) for title in seen[:12] if title)}" if seen else ""))
 
 
 def close_tabs(name: str = "", number: int = 0, others: bool = False) -> None:
@@ -1574,6 +1591,26 @@ def player(button: str) -> None:
         media_key(17)
     else:
         raise LookupError("no video player with that button is in front")
+
+
+def play_or_pause(word: str) -> None:
+    """ "Pause", and no more: the film in front, else whatever plays. The space bar is for apps that play something themselves: on a page it scrolls,
+    in a text it stands there."""
+    window = target()
+    if window.app.lower() in S["BROWSER_APPS"] and word != "play pause":
+        if film_in_front():
+            return player(word)
+        there = [e for e in S["D"].snapshot(window=window).elements if e.role == "button" and re.fullmatch(rf"{word}(?: \(.*\))?", e.name or "", re.I)]
+        if len(there) != 1:  # (a page of songs has a "Play" for each)
+            return media_key(16)
+        x, y = there[0].center
+        S["D"].actuator.move(round(x), round(y))
+        S["D"].actuator.click(round(x), round(y))
+    elif word == "play pause" or in_text_field() or window.app.lower() in ("finder", "music", "spotify"):
+        media_key(16)
+    else:
+        S["D"].focus_target()
+        S["D"].actuator.press_keys(["space"])
 
 
 # ---------------------------------------------------------------- a moment in a film
@@ -2777,7 +2814,7 @@ def everyday(low: str, text: str) -> list | None:
             tenth = m.group(1)[0] if m.group(1)[0].isdigit() else "5"
             return one(f"to {tenth}0 percent", lambda: film_keys([tenth]), "media")
     if full(rf"(?:restart|replay) {_VIDEO}|(?:play|start|watch|run) {_VIDEO} (?:over|(?:again )?(?:all over )?(?:from|at) the (?:start|beginning|top|very beginning))(?: again)?|(?:start|begin) (?:from the (?:start|beginning)|over)|"
-            rf"(?:go |jump |skip )?(?:back )?to the (?:start|beginning) of {_VIDEO}", low) and on_youtube():
+            rf"(?:go |jump |skip )?(?:back )?to the (?:very )?(?:start|beginning)(?: of {_VIDEO})?", low) and on_youtube():
         return one("from the beginning", lambda: film_keys(["0"]), "media")
     if m := full(r"(?:(?:turn|switch|put) (on|off) |(enable|show|display|disable|hide|remove) |give me )?(?:the |some )?(?:captions?|subtitles?|closed captions?|cc)(?: (on|off))?(?: (?:please|now))?", low):
         word = m.group(1) or m.group(2) or m.group(3) or ("on" if low.startswith("give") else "")
@@ -2949,6 +2986,8 @@ def everyday(low: str, text: str) -> list | None:
         about = as_said(m, 2) if m.group(2) else as_said(m, 3) if m.group(3) else ""
         if 1 <= seconds <= 8 * 3600:
             return one(f"reminder in {in_words(seconds)}", lambda: S["ANSWER"].append(S["set_timer"](seconds, about, remind=True)), "answer", about)
+    if (m := full(rf"wake me(?: up)? in ({_LASTS})(?: time)?", low)) and 1 <= lasts(m.group(1)) <= 8 * 3600:
+        return one(f"timer {in_words(lasts(m.group(1)))}", lambda: S["ANSWER"].append(S["set_timer"](lasts(m.group(1)), "wake up")), "answer", "wake up")
     if (m := full(rf"remind me (?:every|each) ({_LASTS}|half (?:an )?hour|hour) (?:to|that|about) (.+)|remind me (?:to|that|about) (.+?) (?:every|each) ({_LASTS}|half (?:an )?hour|hour)", low)) \
             and not other_day(m.group(2) or m.group(3), bool(m.group(1))):
         said, about = m.group(1) or m.group(4), as_said(m, 2 if m.group(2) else 3)
@@ -2961,6 +3000,8 @@ def everyday(low: str, text: str) -> list | None:
         about = as_said(m, 4) if m.group(4) else as_said(m, 5)
         if seconds and seconds <= 8 * 3600:
             return one("reminder", lambda: S["ANSWER"].append(S["set_timer"](seconds, about, remind=True, clock=True)), "answer", about)
+    if (m := full(rf"(?:(?:set|make|put)(?: me)? (?:an? |the |my )?alarm (?:for|at)|wake me(?: up)? at) {hour}", low)) and (seconds := clock_time(*m.groups())) and seconds <= 8 * 3600:
+        return one("alarm", lambda: S["ANSWER"].append(S["set_timer"](seconds, "wake up" if low.startswith("wake") else "", remind=True, clock=True)), "answer")
     if full(r"(?:how (?:much|long)(?: time)?(?: is| do i have|'s)?(?: left| remaining)?(?: (?:on|in|until|for|of))(?: the| my)? timer(?: (?:left|goes off|ends|is done))?|how much time (?:is )?left|(?:check|show(?: me)?) (?:the |my )?timers?)", low) and S["timers"]():
         return answer(lambda: S["time_left"]())
     if m := full(r"(?:cancel|stop|delete|remove|end|turn off|clear) ((?:the |my |all |that |this |of )*)(?:(timer|countdown)|(timers)|(reminder)|(reminders))", low):
@@ -3070,6 +3111,8 @@ def parse(low: str, text: str) -> list | None:
     if m := full(rf"(?:move|send|take|put|bring) {_WIN} (?:to|on|onto|over to) (?:the |another |an? )?(next|previous|other|new|right|left)?\s*{desk}(?: to the (left|right)|"
                  rf" on the (left|right))?", low):
         word = m.group(1) or m.group(2) or m.group(3)
+        if word is None and not re.search(r"\b(?:window|app|screen)\b|\b(?:another|an?) ", low):
+            return None  # "move this to the desktop": a file, more likely; Claude sees what is there
         by = -1 if word in ("previous", "left") else 1
 
         def carry(by=by, free=word in (None, "other")) -> None:
@@ -3104,7 +3147,7 @@ def parse(low: str, text: str) -> list | None:
     if m := full(rf"(?:snap|tile)(?: (?:to |on )?(?:the )?)({sides})", low):
         where = _SIDES[m.group(1)]
         return one(f"window {where}", lambda: place(where), "window")
-    if full(rf"cent(?:er|re) {_WIN}", low):
+    if full(rf"cent(?:er|re) {_WIN}", low) and (re.search(r"window|app|screen", low) or not in_text_field()):  # ("center this", in a text, is about the text)
         return one("window center", lambda: place("center"), "window")
     if m := full(rf"make (?:the |this |my )?(?:window|it) (?:a (?:little|bit|little bit) )?(bigger|larger|wider|smaller)|(shrink|enlarge) (?:the |this )?window", low):
         if low.startswith("make it"):
@@ -3369,13 +3412,14 @@ def read_ahead(arrived=lambda app: None) -> None:
     seen = None
     while True:
         time.sleep(0.4)
-        try:
-            window = S["D"].target()
-            if window is None or window.pid == seen:
+        with S["swept"]():
+            try:
+                window = S["D"].target()
+                if window is None or window.pid == seen:
+                    continue
+                seen = window.pid
+                arrived(window.app or "")
+                time.sleep(0.6)
+                menus(window.pid)
+            except Exception:
                 continue
-            seen = window.pid
-            arrived(window.app or "")
-            time.sleep(0.6)
-            menus(window.pid)
-        except Exception:
-            continue

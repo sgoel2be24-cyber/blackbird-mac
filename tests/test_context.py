@@ -169,8 +169,12 @@ sd.MAC.tabs = lambda w=None: tabs[(w or MAC.front).id]; sd.MAC.press = lambda el
 MAC.front, MAC.behind = window(title="Inbox"), [window("Notes", "Shopping", 9, 3), window(title="Mars", id=2)]
 sd.MAC.to_tab("youtube"); check("“the YouTube tab” in the window behind: that window comes, and the tab", raised == [2] and GONE == ["b"], (raised, GONE))
 raised.clear(); GONE.clear(); sd.MAC.to_tab("mars"); check("... already the one shown there: only the window", raised == [2] and not GONE, (raised, GONE))
-try: sd.MAC.to_tab("reddit"); check("no such tab anywhere", False)
-except LookupError as e: check("no such tab anywhere is said", "reddit" in str(e))
+went = []; sd._open = lambda target, app=None: went.append((target, app))  # (nothing is opened by a test)
+try: sd.MAC.to_tab("holiday plans"); check("no such tab anywhere", False)
+except LookupError as e: check("no such tab anywhere is said, with those there are", "holiday plans" in str(e) and "Inbox" in str(e) and "Bridges" in str(e) and went == [], (e, went))
+sd.MAC.to_tab("Reddit"); check("a well-known site that is open nowhere is opened", went == [("https://www.reddit.com", MAC.front.app)], went)
+raised.clear(); GONE.clear(); tabs[2] = [("nora-b/garden: plants - GitHub", "d", False), ("Mars", "c", True)]; sd.MAC.to_tab("get hub"); check("misheard: “the get hub tab”", raised == [2] and GONE == ["d"], (raised, GONE))
+check("... not when two come that close, nor something short", sd.MAC.pick_tab("get hub", [("a - GitHub", 1, False), ("b - GitHub", 2, False)]) is None and sd.MAC.pick_tab("mail", [("Mall", 1, False)]) is None)
 
 shutil.rmtree(TEMP, ignore_errors=True)
 print(f"\n{ok} right, {fail} wrong")
