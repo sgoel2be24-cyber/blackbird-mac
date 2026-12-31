@@ -212,6 +212,8 @@ Things worth knowing when you talk:
 - **Pause mid-command:** "click on" … "Send" is one command. blackbird waits 8 seconds for the rest.
 - **How long it waits:** a command it knows goes about 0.35 s after your voice stops, a request for
   Claude after about 1 s, so you can take a breath in the middle.
+- **Short commands heard nearly right:** "Next time.", "News app.", "Close this time." said alone with a browser in front mean the tab. "Last time." and
+  the like only within a minute after a tab was changed, and never while you dictate.
 - **Misheard words:** Claude gets both hearings when Cohere's model (or Whisper) and Apple differ, and goes by what is on
   screen. It asks first if its guess would send, delete, buy or close something.
 - **Names:** put the ones it should know in `words.txt`, one per line. Names on the screen are known
@@ -227,7 +229,7 @@ Things worth knowing when you talk:
 
 ```bash
 PY=~/.local/share/uv/tools/localdive/bin/python
-for t in watcher screen_rule talkkey speed minds mac in_the_way blender hands moves ears window bar steps pen dictation everyday context leak quiet phrases; do $PY tests/test_$t.py & done; wait
+for t in watcher screen_rule talkkey speed minds mac in_the_way blender hands moves ears window bar steps pen dictation everyday context leak quiet phrases sooner; do $PY tests/test_$t.py & done; wait
 ```
 
 `test_hands.py` opens a small Blender window of its own for about 10 seconds and builds in it with simulated keys;

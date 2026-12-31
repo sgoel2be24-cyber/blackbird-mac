@@ -4,6 +4,7 @@
 // standard input (two little-endian 32-bit counts: samples, and bytes of expected names; the names, one per
 // line; the samples, 16 kHz mono floats) it writes one line: {"text":"…","sure":-0.05,"least":-0.4,"ms":45}
 //   A name written "?Up" is not expected: it is what may have been said when the answer is none of the other names (see instead).
+//   "?Undo|Under" is asked about only when the answer is "Under": do the sounds fit "Undo" about as well?
 //   sure: how certain the model was on average (0 is certain), least: of its least certain word piece.
 // It ends when standard input closes.
 //
@@ -29,6 +30,9 @@ static const int WIDTH = 4;           // ways to write a sentence down that are 
 static const double FAVOUR = 2.0;  // for each piece of a name it may hear: 1 changes little, 4 bends other sentences (394 recordings, 2026-12-28)
 static const double LIKELY = 8.0;  // so much less likely than its first answer a "?" name may be. "Up" said alone it writes as "Oh." or "Huh." (15 of 24
                                    // recordings), but was never further off than that; for "oh", "yeah", "no", "okay", "wow" it always was (2026-12-29)
+
+static const double AS_WELL = 6.2;  // the same for a pair. Said "undo" and written "Under", "I do" or "And who": 3.2 to 5.4 off; really said "under" 6.9 and more,
+                                    // "I do" no fit at all. "Mute" written "Music", "Nude", "Meals": 4.6 to 6.5, real "music" 21 and more (380 recordings, 2026-12-31)
 
 static double now() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 static void quiet(enum ggml_log_level, const char *, void *) {}
@@ -87,15 +91,23 @@ struct Hear {
     std::vector<Branch> tree;
     std::vector<std::string> known;  // the names themselves
     std::string perhaps;             // the one with the question mark
+    std::vector<std::pair<std::string, std::string>> pairs;  // what may have been said, and what is written then
     bool only = false;               // write down that one, if the sound allows it at all
     double told = 0;                 // how likely the last answer was
+    double gap = -1;
 
     void expect(const std::string & names) {
         tree.assign(1, {});
-        known.clear(); perhaps.clear();
+        known.clear(); perhaps.clear(); pairs.clear();
         for (size_t at = 0; at < names.size();) {
             size_t end = std::min(names.find('\n', at), names.size());
-            if (names[at] == '?') { perhaps = names.substr(at + 1, end - at - 1); at = end + 1; continue; }
+            if (names[at] == '?') {
+                const std::string name = names.substr(at + 1, end - at - 1);
+                const size_t bar = name.find('|');
+                if (bar == std::string::npos) perhaps = name; else pairs.push_back({ name.substr(0, bar), name.substr(bar + 1) });
+                at = end + 1;
+                continue;
+            }
             known.push_back(names.substr(at, end - at));
             llama_token pieces[64];
             int n = llama_tokenize(vocab, names.data() + at, int(end - at), pieces, 64, false, false);
@@ -251,18 +263,26 @@ struct Hear {
 
     /// Was it perhaps the name with the question mark? Only when the answer is none of the others, or one it was unsure of and only
     /// just preferred: 8 of 96 times "up" came out as "Stop.", never by more than 2; for a real "stop" it was never close (2026-12-29).
-    bool instead(const std::vector<float> & audio, const std::string & words) {
-        if (perhaps.empty() || words.empty()) return false;
+    bool instead(const std::vector<float> & audio, std::string & words) {
+        if (words.empty()) return false;
         const double first = told;
         double far = LIKELY;
-        for (auto & name : known) if (plain(name) == plain(words)) { if (first > -0.7) return false; far = 3.0; }
-        const std::string name = perhaps;
+        std::string name;
+        for (auto & pair : pairs) if (plain(pair.second) == plain(words)) { name = pair.first; far = AS_WELL; }
+        if (name.empty()) {
+            if (perhaps.empty()) return false;
+            for (auto & one : known) if (plain(one) == plain(words)) { if (first > -0.7) return false; far = 3.0; }
+            name = perhaps;
+        }
         double sure, least;
         expect(name);
         only = true;
         const std::string other = read(audio, sure, least);
         only = false;
-        return plain(other) == plain(name) && first - told <= far;
+        gap = first - told;
+        if (plain(other) != plain(name) || gap > far) return false;
+        words = name + ".";
+        return true;
     }
 };
 
@@ -302,7 +322,7 @@ int main(int argc, char ** argv) {
             if (part.size() < 17600) part.resize(17600, 0.f);
             double s = 0, l = 0;
             std::string more = loudest > 1e-4f ? hear.read(part, s, l) : "";  // (of nothing at all it makes "So, uh,")
-            if (at == 0 && cut == audio.size() && !hear.perhaps.empty()) { const std::string name = hear.perhaps; if (hear.instead(part, more)) more = name + "."; }
+            if (at == 0 && cut == audio.size()) hear.instead(part, more);
             words += (words.empty() || more.empty() ? "" : " ") + more;
             sure += s * double(cut) / double(std::max<size_t>(audio.size(), 1));
             least = std::min(least, l);

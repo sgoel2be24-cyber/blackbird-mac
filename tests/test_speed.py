@@ -142,8 +142,15 @@ check("an act of the shorter sentence is not let go by the longer one", held == 
 h.prefetch("ACT alone", "ACT alone"); trace, shown, took = ask(h, "something else")
 check("a different request drops the head start", trace["reply"] == "Fine." and trace["tools"] == 0, (trace, lines()))
 h.prefetch("ACT never taken up", "ACT never taken up"); time.sleep(0.15)  # the microphone went off here
-check("one that was never taken up is thrown away before the next", h.prefetch("say one", "say one") is False and h.early is None and h.owed == 1)
+check("one that was never taken up is thrown away before the next, which still gets its own", h.prefetch("say one", "say one") is True and h.early["request"] == "say one" and h.owed == 0, (h.early, h.owed))
+sent_at = h.early["t0"]; check("a breath, and the same words again: it stays the same one", h.prefetch("Say one.", "Say one.") and h.early["t0"] == sent_at)
 trace, shown, took = ask(h, "say two"); check("... so the next answer belongs to its own request", trace["reply"] == "Fine." and trace["tools"] == 0 and h.owed == 0, trace)
+h.START = h.FIRST_START = 3.0
+w = threading.Thread(target=lambda: h.ask("SLOW wake up", out=lambda line: None, warmup=True)); w.start(); until = time.monotonic() + 2
+while not h.warming and time.monotonic() < until: time.sleep(0.01)
+time.sleep(0.5); log.write_text(""); t0 = time.monotonic(); sent = h.prefetch("ACT after a break", "ACT after a break"); took = time.monotonic() - t0; w.join(2)
+check(f"while it is being woken a request waits for that, and has its head start ({took:.2f} s)", sent and 0.1 < took < 0.9, (sent, took)); del h.START, h.FIRST_START
+trace, shown, took = ask(h, "ACT after a break"); check("... and is done", trace["steps"] == ["act click #1"] and "head_start" in trace and h.owed == 0, (trace, h.owed))
 h.prefetch("ACT later", "ACT later"); h.early["t0"] -= 20; trace, shown, took = ask(h, "ACT later"); check("an old one is not taken up", "head_start" not in trace, trace.get("head_start"))
 h.stop()
 

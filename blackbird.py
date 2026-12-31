@@ -1267,6 +1267,20 @@ def sounds_like(description: str, elements) -> Spot | None:
     return Spot(*e.center, e.name, e.role, tuple(e.box))
 
 
+def as_shown(window: Any) -> bool:
+    """Is this the very window Claude was shown last, and nothing opened or done since? Then nothing in it is still on its way: what is not there
+    now does not come (2026-12-31: "click Images" on such a page was looked for for 3.1 and 8.2 s before Claude heard of it)."""
+    if window is None or time.monotonic() - max(OPENED[0], WORKED["at"]) < 4:
+        return False
+    try:
+        shown = json.loads(LOOK_FILE.read_text())
+        if shown.get("pid") != window.pid or shown.get("title") != page_title(window.title) or still_loading(window.title):
+            return False
+        return float(shown["t"]) - float(opened_last().get("at") or 0) > 3  # (it was on the screen for a moment already when it was read)
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
 def find_spot(description: str, wait: float | None = None, changed: bool = False) -> Spot:
     """Find a control by its words in the accessibility tree, waiting a little for pages that load.
     changed: a step before it clicked or typed here, so what is missing has probably gone (2026-12-22: "click Next"
@@ -1278,6 +1292,7 @@ def find_spot(description: str, wait: float | None = None, changed: bool = False
         return _from_picture(int(m.group(1)), int(m.group(2)))
     end = time.monotonic() + (wait if wait is not None else 2.5 if MCP_MODE else 1.0)
     home, tried, untold, read = D.target(), False, 0, False
+    shown = MCP_MODE and wait is None and not changed and as_shown(home)
 
     def same_app() -> None:
         """You may have gone to another app while it searched: nothing there is meant (2026-12-22: "click Save" searched for
@@ -1314,6 +1329,17 @@ def find_spot(description: str, wait: float | None = None, changed: bool = False
                 break  # read twice, and nothing moves in it: it is not there
         if time.monotonic() >= end:
             break
+        if shown and _best_match(description, elements, enabled=False) is None:
+            if not read:
+                spot, read = read_spot(description), True
+                same_app()
+                if spot is not None:
+                    return spot
+            if (now := D.target()) is not None and home is not None and (now.id, now.title) == (home.id, home.title):
+                if (spot := _best_match(description, elements := D.snapshot().elements)) is not None:  # (it may just have been drawn anew)
+                    return spot
+                break
+            shown = False
         window = D.target() if EYES is not None and not MCP_MODE else None
         if window is not None and time.time() - EYES.last_change(window.pid, window.box) > 1.0:
             break  # nothing is loading: looking again finds the same
@@ -2729,10 +2755,11 @@ def _parse(cmd: str) -> list[Step] | None:
         times = 1 + len(re.findall(r"\b(?:back|again)\b", low[7:]))
         return [_press(["cmd", "["]) for _ in range(min(times, 5))]
     if m := re.fullmatch(r"(?:go to|switch to|open|show(?: me)?|select) (?:the )?(first|second|third|fourth|fifth|"
-                         r"sixth|seventh|eighth|1st|2nd|3rd|[4-8]th) tab|(?:go to |switch to )?tab (?:number )?([1-8])",
-                         low):
-        n = int(m.group(2) or 0) or int(re.sub(r"\D", "", m.group(1)) or 0) or (
-            "first second third fourth fifth sixth seventh eighth".split().index(m.group(1)) + 1)
+                         r"sixth|seventh|eighth|1st|2nd|3rd|[4-8]th) tab|(?:(?:go|switch|move) to |open )?tab (?:number )?([1-8]|one|two|three|four|five|six|seven|eight)"
+                         r"|(first|second|third|fourth|fifth) tab", low):  # ("second tab" alone went to Claude: 2.7 s, 2026-12-31)
+        said = m.group(1) or m.group(3) or ""
+        n = "one two three four five six seven eight".split().index(m.group(2)) + 1 if (m.group(2) or "0").isalpha() else int(m.group(2) or 0) \
+            or int(re.sub(r"\D", "", said) or 0) or "first second third fourth fifth sixth seventh eighth".split().index(said) + 1
 
         def to_tab(n=n) -> None:
             if (front_browser() or "").lower() not in {"google chrome", "safari", "microsoft edge", "brave browser"}:
@@ -4401,7 +4428,7 @@ def publish_look(ids: dict[int, Any]) -> None:
     try:
         LIVE_DIR.mkdir(exist_ok=True)
         tmp = LOOK_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"t": D.last_look_t, "pid": D.last_look_pid, "ids": {
+        tmp.write_text(json.dumps({"t": D.last_look_t, "pid": D.last_look_pid, "title": page_title(window.title) if window is not None else "", "ids": {
             str(i): [e.role, e.name or "", list(e.box)] for i, e in ids.items()}}))
         tmp.replace(LOOK_FILE)
     except OSError:
@@ -6300,13 +6327,22 @@ class Haiku:
         it unacted. Haiku needs ~0.8 s to its first act, and a sentence is over after 0.9 s of
         silence: this overlaps the two."""
         if not self.lock.acquire(blocking=False):
-            return False
+            if not self.warming:
+                return False
+            if not self.lock.acquire(timeout=0.7):  # it is being woken (Minds.wake), which is over in a moment, and quicker than to begin cold
+                self._end_turn()
+                if not self.lock.acquire(timeout=0.5):
+                    return False
         try:
             if not self.alive() or self.fresh and not (self.renewed and time.monotonic() - self.renewed > 5):  # (one that has just been started may not be ready)
                 return False
-            if self.early is not None:  # what was sent ahead before was never taken up (the microphone went off in between): its answer
-                self.drop_prefetch()    # would pass for the next one's, and from then on every answer came one request late (2026-12-24)
-                return False
+            early = self.early
+            if early is not None and same_words(early["request"], request) and time.monotonic() - early["t0"] < 5:  # a breath, a click of a key: the same words again
+                return True
+            # What was sent ahead before and never taken up (the microphone went off, or the sentence was done at once) must go: its answer would
+            # pass for the next one's, and from then on every answer came one request late (2026-12-24). It is over at once (15 times: at most
+            # 0.02 s, 2026-12-31), so this one still gets its head start; until then it got none, one in eight of the real ones without.
+            self.drop_prefetch()
             while self.owed:  # you paused before, and went on: that one is over in a moment. (Until 2026-12-29 there was no second
                 if not self._drain(0.8):  # head start then, and whoever thinks while they speak waited 0.8 s longer.)
                     return False
@@ -7024,6 +7060,23 @@ class Minds:
 
     def untold(self) -> str:
         return self.now.untold()
+
+    woken = -1e9  # when wake last did something
+
+    def wake(self, sure: bool = False) -> bool:
+        """You begin to speak, or pressed the key (sure), and Claude's prompt is no longer kept: stay_warm gives up half an hour after the last request,
+        and the Mac may have slept (this clock stands still then: a session renewed since tells it). The first request would wait for that. Asked for
+        a word now, while you speak, it is ready when you have finished (6 minutes without a word to it: the first act after 1.4 s instead of 2.0,
+        2026-12-31). A television talks all day: without a request after it, only once in half an hour."""
+        mind, now = self.haiku, time.monotonic()
+        used = max(mind.last_asked, mind.last_primed)
+        if DRY or now - used < 285 and mind.renewed <= used or mind.lock.locked() or mind.early is not None:
+            return False
+        if not sure and (self.woken > max(mind.last_asked, mind.renewed) and now - self.woken < 1800 or sound_playing()):
+            return False
+        self.woken = mind.last_primed = now
+        threading.Thread(target=self.warm, args=(True,), daemon=True).start()
+        return True
 
     def warm(self, prime: bool = False) -> dict[str, Any]:
         trace = self.haiku.warm(prime)
@@ -9135,9 +9188,36 @@ def how_much(text: str) -> str:
     return text
 
 
+_ALMOST_TABS = [(re.compile(rf"(?:{almost})[.!]?", re.I), meant, plain) for almost, meant, plain in (  # plain: it can hardly mean anything else
+    (r"next (?:time|tap|tabs|dab)", "next tab", True), (r"(?:last|lost|let['’]s) (?:tab|tap)", "last tab", True), (r"previous (?:tap|tabs)", "previous tab", True),
+    (r"news app|no tab|new (?:tap|tabs)", "new tab", True), (r"open (?:the|a|an) (?:new (?:tab|time|tap)|news app)", "open a new tab", True),
+    (r"switch (?:the )?(?:tab|tag|tags|times?|taps?)", "switch tabs", True), (r"closed? (?:the |this )?(?:time|tap|tag)", "close this tab", True),
+    (r"(first|second|third|last|previous|new) time", r"\1 tab", False), (r"lost time", "last tab", False))]
+
+
+def _tab_said(text: str) -> str:
+    """"Next time.", "News app.", "Close this time.", said alone with a browser in front: a tab was meant (2026-12-31: in 1 to 10 of 20 voices, and for
+    one of them both recognizers were certain of "Next time"). "Last time." and the like may be talk: only right after something was done with a tab."""
+    if len(text.split()) > 4 or not (found := next(((m.expand(to), plain) for almost, to, plain in _ALMOST_TABS if (m := almost.fullmatch(text.strip()))), None)) or same_words(found[0], text):
+        return text
+    if not found[1] and time.monotonic() - TABBED["at"] > 60 or TYPED["text"] and time.monotonic() - TYPED["at"] < 60:  # (the text you are saying goes on)
+        return text
+    try:
+        window = D.target()
+    except Exception:
+        return text
+    return found[0] if window is not None and str(window.app).lower() in BROWSER_APPS else text
+
+
+TABBED = {"at": -1e9}  # when a tab was last opened, closed or changed at your word
+
+
 def fix_heard(text: str) -> str:
     """Names speech recognition gets wrong in a way that is safe to undo: "cloud" for Claude
     (2026-12-21: "Claude desktop app" came through as "cloud")."""
+    text = _tab_said(text)
+    text = re.sub(r"^(?:to )(go (?:forward|back))(?=[.!]?$)", r"\1", text, flags=re.I)
+    text = re.sub(r"^reloads(?=[.!]?$)", "reload", text, flags=re.I)
     text = re.sub(r"\bcloud(?=(?: desktop)? app\b)", "Claude", text, flags=re.I)
     text = re.sub(r"^(?:closest|closed|clothes|clothe|closer|clause) ?(?:the |this )?tab(?=[.!]?$)", "close this tab", text, flags=re.I)
     text = re.sub(r"\b(?:clot|cloud|clawed|claud|clod|plot) code\b", "Claude Code", text, flags=re.I)
@@ -9203,7 +9283,15 @@ def expected_words() -> str:
 
 _SAID_SHORT = ["Undo", "Undo that", "Redo", "Copy", "Copy it", "Copy that", "Copy its link", "Copy the link", "Paste", "Paste it",
                "Paste it here", "Save", "Save it", "Play", "Pause", "Mute", "Unmute", "Next", "Back", "Go back", "Stop",
-               "Scroll down", "Scroll up", "Zoom in", "Zoom out", "Close it", "Open it"]
+               "Scroll down", "Scroll up", "Zoom in", "Zoom out", "Close it", "Open it",
+               # (2026-12-31: "next tab" came as "Next time.", "new tab" as "News app.": nothing about tabs stood here. Closing and
+               # reloading are left out on purpose: with them "last tab" was once "Close tab." and "mute" once "Reload.")
+               "Next tab", "Previous tab", "New tab", "Open a new tab", "Last tab", "First tab", "Second tab", "Third tab", "Switch tabs",
+               "Go forward", "Volume up", "Volume down", "New window", "New folder", "Skip", "Skip the ad", "Louder", "Quieter"]
+# Written the second way, the sound is compared with the first (blackbird-hear.cpp)
+_SOUNDS_LIKE = [f"?{meant}|{written}" for meant, like in (("Undo", ("Under", "I do", "And who")), ("Mute", ("Music", "Meals", "Mirrors", "Nude", "Newt")),
+                                                         ("New tab", ("New time",)), ("Second tab", ("Second time",)), ("Third tab", ("Third time",)),
+                                                         ("Close tab", ("Closed app",)), ("Paste", ("Peace",))) for written in like]
 _SAID_IN_GAMES = ["Left", "Right", "Up", "Down", "Stop", "Go left", "Go right", "Go up", "Go down", "Go faster", "New game"]
 
 
@@ -9215,7 +9303,7 @@ def expected_names(seconds: float) -> list[str]:
     if _game_on():
         return _SAID_IN_GAMES + ["?Up"] * (seconds < 0.6)  # (said alone, it is written "Oh." or "Huh." more often than not; blackbird-hear compares)
     names = [*context_words(), "Blender", *_names_on_screen()[:80], *(_SAID_SHORT if seconds < 1.2 else [])]
-    return [name for name in dict.fromkeys(names) if not set(_bare(name.split())) & _NEVER_EXPECTED]
+    return [name for name in dict.fromkeys(names) if not set(_bare(name.split())) & _NEVER_EXPECTED] + (_SOUNDS_LIKE if seconds < 1.2 else [])
 
 
 _NOT_BUILT = [""]  # why blackbird-listen could not be built, as the compiler says it
@@ -9992,7 +10080,7 @@ class WhisperEars(AppleEars):
             return
         self.pause = self.pause_for(text)
         self.on_event("reading", text)
-        if self.pause >= 0.8 and not self.hurry:
+        if self.pause >= 0.3 and not self.hurry:  # (what is done at once is not thought about ahead: Live._think_ahead)
             self.on_event("pausing", text)
 
     def _update(self) -> None:
@@ -10502,6 +10590,8 @@ class Voice:
         self.printer.line(f"🎙 listening · {talk_key_label()} again to stop, or {talk_key_hold()} while you talk")
         if EYES is not None:
             EYES.stir()
+        if hasattr(self.live.haiku, "wake"):
+            self.live.haiku.wake(sure=True)
 
     def hang_up(self) -> None:
         """You said that it need not listen any more. What it is doing goes on."""
@@ -10654,6 +10744,8 @@ class Voice:
                 self.clauses.begin()
                 if EYES is not None:
                     EYES.stir()  # read the screen while you speak, ready when you finish
+                if hasattr(self.live.haiku, "wake"):
+                    self.live.haiku.wake()
         elif kind == "whisper":
             if not value:
                 self.printer.line("  🎙 Whisper could not be loaded; listening with Apple's recognition")
@@ -11853,6 +11945,8 @@ def run_fast(steps: list[Step], out=print) -> str | None:
                 if MAC.SET.get("at") == was_set:
                     MAC.SET.clear()  # something else was done since: "go back" is about that
                 LAST_KIND.update(kind=step.kind, at=time.monotonic(), was=was, new_tab=run.new_tab)
+                if step.kind == "tab" or re.search(r"\btab\b", step.label) or step.kind == "keys" and step.data in (["cmd", "t"], ["cmd", "w"]):
+                    TABBED["at"] = time.monotonic()
         except Stopped:
             return STOPPED
         except NotAllowed:
