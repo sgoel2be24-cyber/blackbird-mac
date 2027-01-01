@@ -50,6 +50,7 @@ for q in ["Close this window", "close the render window", "save it", "save it on
 for q in ["write a python script that renames my photos", "fix the bug in this file", "build me a website for my bakery", "write a function that sorts a list", "debug this code",
           "Can you create a python program for a calculator", "make a todo app", "refactor this function"]:
     check(f"Opus, code: {q!r}", O(q, "Safari", "Mars - Wikipedia") and sd.for_code(q))
+    check("... said to an assistant in front, it is only typed there: not Opus", not O(q, "Claude", "Claude") and not O(q, "Google Chrome", "ChatGPT"))
 for q in ["write a script for my youtube video", "open the code tab", "search for python code", "copy the code", "run the script", "make the code bigger", "go to the python website",
           "write a mail to Sam that says the script is done", "write a poem about code", "reply that the function works", "click on the website link", "type my verification code",
           "open my website", "close vs code", "what does this code do"]:

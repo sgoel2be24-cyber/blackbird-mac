@@ -2225,7 +2225,7 @@ _TO_WRITE = re.compile(r"write\s+(?:me\s+|us\s+|him\s+|her\s+|them\s+)?(?:(?:a|a
                        r"haiku|limerick|sonnet|verse|rhyme|rap|ode|riddle|slogan|tagline|headline|toast|dialogue|scene|outline|conclusion|invitation|apology|greeting|"
                        r"birthday wish|wish|text about|bit about|few words about)s?\b"
                        r"|write\s+(?:me\s+|us\s+)?(?:a|an|some|another)\s+(?:[\w'-]+\s+){1,3}about\b"
-                       rf"|(?:write|type(?!\s+{_THAT_SAYS}))\s+(?:something|anything|whatever|it|this|that|them)\b(?!\s+(?:is|was|are|will|can|has|should|would)\b)"
+                       rf"|(?:write|type(?!\s+{_THAT_SAYS}))\s+(?:something|anything|whatever|it|this|that|them)\b(?!\s+(?:is|was|are|will|can|has|should|would|could|might|must|does|works|looks|feels|seems|sounds|needs|takes|goes|got|(?:is|does|was|has|ca|wo)n['’]?t)\b)"
                        r"|(?:write|type)\s+(?:in\s+)?(?:my|his|her|their|our)\s+(?:(?:full|first|last|own|whole|home|work|private)\s+){0,2}(?:name|surname|address|e-?mail(?:\s+(?:address|id))?|mail\s+address|(?:(?:phone|mobile|cell|telephone)\s+)?number|birthday|date of birth|post ?code|zip ?code)$"
                        r"|write\s+(?:back\b|to\s+(?:my|his|him|her|our|them|the|(?-i:[A-Z])(?!o\b)\w+)\b|(?!(?i:thanks?|sorry|yes|yeah|no|nope|ok|okay|great|sure|cool|wow|perfect|glad|happy|hope|hi|hello|hey|good|nice|lovely|so|now|all|and|but|note|remember|know|think|i|we|you|he|she|they|it|is|welcome|get|got|call|come|coming|go|going|step|look|be|give|bring|take|send|write|way|right|back|please|everything|nothing|anything|something)\b)(?-i:[A-Z])\w+\s+(?:that|back|an?\s+(?:e-?mail|mail|message|note|letter|text))\b|(?:him|her|them)\s+that\b|"
                        r"down\s+(?:the|his|her|their|its|all|every)\s+\w+$)", re.I)  # "write to Anna that I'm late" was typed, "to Anna" and all
@@ -2784,10 +2784,12 @@ def _parse(cmd: str) -> list[Step] | None:
         return [_press(SHORTCUTS[m.group(1)])]
     if m and (keys := _keys(m.group(1))):
         return [_press(keys)]
+    if low in ("backspace", "back space"):
+        return [_press(["backspace"])]
 
     if takes_dictation(c):
         return None  # it is about what you will say (Live.submit)
-    if _WHAT_YOU_WROTE.fullmatch(low):
+    if _WHAT_YOU_WROTE.fullmatch(low) or _ALL_OF_IT.fullmatch(low):
         return [_take_out()]
     if (m := _TYPE_WORD.match(c)) and (not _TO_WRITE.match(c) or m.group().rstrip().endswith((",", ":", ".")) or re.match(
             r"\w+ (?:a |an |the )?(?:message|note|reply|text|comment|line)\s+(?:saying|that says|which says|to say)\b", c, re.I)):
@@ -3732,11 +3734,12 @@ _WHAT_YOU_WROTE = re.compile(r"(?:delete|remove|clear|erase|get rid of|take (?:o
 def _take_out() -> Step:
     """ "Delete what you have written": all of the field, when nothing else stands in it than what was typed for them."""
     def run() -> None:
+        if not WROTE.get("all") or WROTE["sent"] or time.monotonic() - WROTE["at"] > 1800 or (window := D.target()) is None or window.app != WROTE["app"]:
+            raise LookupError("nothing of yours was typed here a moment ago")
         if not ready_to_type("...", False):
             raise LookupError("the keyboard is in no text field, and there is not just one")
         there, ours = _bare((MAC.holds() or "").split()), _bare(str(WROTE.get("all") or "").split())
-        if not there or WROTE["sent"] or time.monotonic() - WROTE["at"] > 1800 or (window := D.target()) is None or window.app != WROTE["app"] \
-                or len(there) > len(ours) or there[0] != ours[-len(there)] or sum(a != b for a, b in zip(there, ours[-len(there):])) > len(there) // 10:  # (an app may put a word right)
+        if not there or len(there) > len(ours) or there[0] != ours[-len(there)] or sum(a != b for a, b in zip(there, ours[-len(there):])) > len(there) // 10:  # (an app may put a word right)
             raise LookupError("more or something else stands there than what you typed last")
         MAC.select_all()
         D.actuator.press_keys(["backspace"])
@@ -6193,8 +6196,14 @@ class Haiku:
     # outside blackbird), and everything you said waited behind it. So a request with no sign of an
     # answer is sent again over a new connection, once more, then given up.
     # 2026-12-24: 400 answers in warm sessions began within 2.75 s, half of them within 1.1 s, and 6 did not in 6 s or more.
-    START = 3.2        # seconds without the start of an answer
-    SPARE = 2.0        # ... after which another session is started, to be ready by then
+    # 2026-12-31: 5 of 40 requests in a day met such a silence, and Claude's first step came after 7.7 to 17 s instead of 1.3: the old session was given up
+    # after 3.2 s, and everything hung on the new one. Now both are asked, and whichever answers first goes on. On a good line 119 answers of Sonnet began
+    # within 1.3 s, 9 in 10 within 1.0 s. (One that is always open would be 0.4 s quicker still, for 200 MB: not worth it on a Mac with 16 GB.)
+    SPARE = 1.2        # seconds without the start of an answer, after which another session is opened
+    RACE = 1.7         # ... and after which it is asked as well
+    FIRST_LATER = 1.1  # so much later both for the first request of a session, which starts slower
+    BOTH = 6.0         # seconds both may stay silent
+    START = 3.2        # seconds without the start of an answer, when no other is asked
     FIRST_START = 8.0  # ... for the first request of a session, which starts slower
     SILENT = 8.0       # seconds without a word in the middle of an answer
     TOOL = 120.0       # seconds one tool call may take
@@ -6271,9 +6280,14 @@ class Haiku:
         return MCP_CONFIG
 
     def start(self) -> None:
-        spare, self.spare = self.spare, None
-        self.proc, self.events = spare if spare is not None and spare[0].poll() is None else self._open()
+        self.proc, self.events = self._another()
         self.owed, self.fresh = 0, True
+
+    def _another(self) -> tuple[subprocess.Popen, queue.Queue]:
+        """The session that has been opened meanwhile, or a new one."""
+        spare, self.spare = self.spare, None
+        return spare if spare is not None and spare[0].poll() is None else self._open()
+
 
     renewed = 0.0  # when reconnect last did that
 
@@ -6298,8 +6312,8 @@ class Haiku:
 
     def _no_spare(self) -> None:
         spare, self.spare = self.spare, None
-        if spare is not None and spare[0].poll() is None:
-            spare[0].kill()
+        if spare is not None:
+            self._close(spare[0])
 
     opened = 0
     starts = 0  # head starts so far: an act waits for its own only (held_back)
@@ -6370,12 +6384,13 @@ class Haiku:
     def alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
-    def _send(self, text: str) -> None:
+    def _send(self, text: str, proc: subprocess.Popen | None = None) -> None:
+        proc = proc or self.proc
         picture = getattr(text, "picture", None)
         content: Any = text if picture is None else [{"type": "image", "source": {"type": "base64", "media_type": picture_type(picture), "data": picture}}, {"type": "text", "text": str(text)}]
         with self.write_lock:
-            self.proc.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n")
-            self.proc.stdin.flush()
+            proc.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n")
+            proc.stdin.flush()
 
     def _end_turn(self) -> bool:
         """Claude Code's interrupt: the turn ends, the session and what it knows stay."""
@@ -6394,6 +6409,10 @@ class Haiku:
 
     def _kill(self) -> None:
         proc, self.proc, self.owed = self.proc, None, 0
+        self._close(proc)
+
+    @staticmethod
+    def _close(proc: subprocess.Popen | None) -> None:
         if proc is not None and getattr(proc, "line", None) is not None:
             proc.line.close()
         if proc is not None and proc.poll() is None:
@@ -6579,6 +6598,75 @@ class Haiku:
             out(f"  \033[2m           👁 sent with the screen {trace['head_start']:.1f} s ago, as you finished speaking\033[0m")
         heard = early["t0"] if early else time.monotonic()  # the last sign of life
         waiting, tries, over_at = True, 0, 0.0  # waiting: for an answer to start
+        rival: tuple[subprocess.Popen, queue.Queue] | None = None  # another session that was asked the same
+        raced_at = 0.0
+
+        def so_far() -> str:
+            """What another session has to know of this turn."""
+            already = trace["steps"] + trace.get("begun", [])
+            done = f"\n(Already done for this: {'; '.join(already)}. Do only what is left.)" if already else ""
+            return done + ("\n" + trace["told"] if trace.get("told") else "")
+
+        def ask_another() -> None:
+            """No answer yet: another session gets the same request, and this one goes on waiting for its own."""
+            nonlocal rival, raced_at, tries
+            tries += 1
+            out(f"  ⏳ no answer from Claude for {time.monotonic() - heard:.0f} s; asking a second session as well")
+            other = None
+            try:
+                other = self._another()
+                self._send(self.recap() + text + so_far(), other[0])
+            except (OSError, ValueError):
+                self._close(other and other[0])
+                return
+            rival, raced_at = other, time.monotonic()
+
+        def no_rival() -> None:
+            nonlocal rival
+            if rival is not None:
+                self._close(rival[0])
+                rival = None
+
+        def rival_goes_on() -> None:
+            nonlocal rival
+            self._kill()
+            (self.proc, self.events), rival = rival, None
+            self.owed, self.fresh = 0, True
+
+        def next_event(limit: float) -> tuple[float, dict | None]:
+            """This session's next event, or that of the other one: whichever begins to answer first goes on, and the other is closed at once, long before
+            it could do anything (its act comes a few tenths of a second after the start of its answer)."""
+            nonlocal tries
+            begins = lambda event: event is not None and event.get("type") in ("stream_event", "assistant", "result")
+            end = time.monotonic() + limit
+            while rival is not None and not self.interrupted:
+                try:
+                    got = self.events.get(timeout=0.01)
+                    if begins(got[1]):
+                        no_rival()
+                        tries -= 1
+                    if got[1] is not None:
+                        return got
+                    rival_goes_on()  # this session has ended
+                    break
+                except queue.Empty:
+                    pass
+                while rival is not None:
+                    try:
+                        other = rival[1].get_nowait()
+                    except queue.Empty:
+                        break
+                    if other[1] is None:
+                        no_rival()
+                    elif begins(other[1]):
+                        rival_goes_on()
+                        tries -= 1
+                        return other
+                if time.monotonic() > end:
+                    raise queue.Empty
+            if self.interrupted:
+                no_rival()
+            return self.events.get(timeout=max(0.005, end - time.monotonic()))
 
         def again() -> bool:
             """No answer: ask again over a new connection, twice, then give up. (In the same session it stayed silent in 4 of 5
@@ -6590,12 +6678,11 @@ class Haiku:
             for tool_id in list(started):
                 started.pop(tool_id)
             out(f"  ⏳ no answer from Claude for {time.monotonic() - heard:.0f} s; asking again over a new connection" if tries == 1 else "  ⏳ still no answer; trying once more")
+            no_rival()
             self._kill()
             self.start()
-            already = trace["steps"] + trace.pop("begun", [])
-            done = f"\n(Already done for this: {'; '.join(already)}. Do only what is left.)" if already else ""
-            done += "\n" + trace["told"] if trace.get("told") else ""
-            self._send(self.recap() + text + done)
+            self._send(self.recap() + text + so_far())
+            trace.pop("begun", None)
             waiting, heard = True, time.monotonic()
             return True
 
@@ -6607,15 +6694,22 @@ class Haiku:
                 deadline = over_at + 0.3
             elif started:
                 deadline = heard + self.TOOL
+            elif waiting and rival is not None:
+                deadline = raced_at + (self.BOTH if now - self.silent_at > 90 else self.BOTH / 4)
             elif waiting:
                 deadline = heard + (self.FIRST_START if self.fresh else self.START)
             else:
                 deadline = heard + self.SILENT
             self.stalled = waiting and not started and now - heard > 2.0
-            if waiting and not started and not self.interrupted and not self.fresh and self.spare is None and self.TRIES > 1 and self.SPARE < now - heard < deadline - heard:
+            late = now - heard - (self.FIRST_LATER if self.fresh else 0.0)
+            may_race = waiting and rival is None and not (started or self.interrupted or over_at or self.warming) and self.TRIES > 1 and tries < self.TRIES - 1
+            if may_race and self.RACE <= late and now < deadline:
+                ask_another()
+                continue
+            if may_race and self.SPARE <= late and self.spare is None:
                 self.spare = self._open()
             try:
-                at, event = self.events.get(timeout=max(0.005, min(0.25, deadline - now)))
+                at, event = next_event(max(0.005, min(0.25, deadline - now, (self.SPARE if late < self.SPARE else self.RACE) - late if may_race else 0.25)))
             except queue.Empty:
                 if time.monotonic() < deadline:
                     continue
@@ -6777,6 +6871,7 @@ class Haiku:
                 else:
                     self.told_signed_out = False
                 break
+        no_rival()
         if acting:
             self.along(acting, drop="over")  # stopped, or it broke off for good
             if begun := trace.pop("begun", None):
@@ -6946,13 +7041,18 @@ def wants_drawing(request: str, app: str = "", title: str = "") -> bool:
     return not any(named_places(text))
 
 
+_AN_ASSISTANT = re.compile(r"\b(?:claude|chat ?gpt|codex|gemini|copilot|perplexity|grok|deepseek)\b", re.I)
+
+
 def for_opus(request: str, app: str = "", title: str = "", drawing: bool = False) -> bool:
     """Is this hard enough for Opus: something to build in Blender, or code? A colour, a size, saving, closing, a question: Haiku.
     drawing: Blender is on its way, or Opus built something a moment ago."""
     if request.startswith(PIECE) or along(request):
         return False
-    if goes_on(request) or for_code(request):
+    if goes_on(request):
         return True
+    if for_code(request):
+        return not _AN_ASSISTANT.search(f"{app} {title}")  # ("build me a website" is said to the assistant in front: it is only typed there)
     text = _LEAVING.sub(" ", request)
     making = bool(_MAKING.search(text.strip(" ,.!?")))
     if wants_drawing(request, app, title) and (making or _DRAWING.search(text)):
@@ -8373,6 +8473,24 @@ _ON_TEXT = re.compile(r"(?:use|underline|bold|make|give|sign|add|change|replace|
                       r"heading|fonts?|bullets?|comma|colon|period|question mark|emoji|quotes?|spelling|typo|signature|bigger|smaller|red|blue|green)\b", re.I)
 
 
+# "Delete everything": the text that was just typed, when nothing else stands in the field (_take_out); else Claude asks what is meant.
+_ALL_OF_IT = re.compile(r"(?:delete|clear|erase|remove) (?:everything|(?:it|this|that) all|all(?: of (?:it|this|that|the text))?|(?:all )?the (?:whole |entire )?text)(?: (?:here|there|in (?:the|that|this) (?:box|chat|field)))?", re.I)
+# What is said to an assistant just as well as to blackbird: "make it a bit smoother and add more color", "like the one we did before", "who is it for".
+_ALSO_TO_IT = re.compile(r"(?:like|make|do|work|use|add|create|build|improve|polish|keep|try|give it|who|what|why|how|when|which|where)\b", re.I)
+
+
+def asks_of_the_mac(text: str) -> bool:
+    """ "What time is it", "make the window bigger", "what does this page say": said to blackbird, also while a text for an assistant stands there."""
+    return bool(_OF_A_COMPUTER.match(text) or re.match(r"(?:why|what|how|when|where|which|who)\b.{0,20}\byou\b", text, re.I) or re.search(r"\b(?:tabs?|windows?|desktops?|screen|volume|louder|quieter|brightness|battery|wi-?fi|bluetooth|music|playing|cursor|clipboard|blackbird|"
+                                                       r"what (?:time|day|date)|this (?:page|chat|site|app)|my (?:name|mac|mails?|e-?mails?|calendar))\b", text, re.I))
+
+
+def waits_for_more() -> bool:
+    """Is a text for an assistant (Claude, ChatGPT ...) in the field in front, unsent, with the cursor still right after what was typed last? Then what is said next goes on with it.
+    (2026-12-31: one such sentence a day went to Claude, which typed it after 2 to 14 s.)"""
+    return bool(_ASSISTANT.search(" ".join(in_front()))) and bool(ends := TYPED["text"][-60:].strip()) and MAC.stands_there(ends) is True
+
+
 def dictation(text: str, after: str | None = None) -> str | None:
     """What to type when this sentence goes on from the text typed just before, else None.
 
@@ -8384,18 +8502,20 @@ def dictation(text: str, after: str | None = None) -> str | None:
     """
     from localdive.voice.commands import fixed_request, yes_or_no
 
-    if after is None and (not TYPED["text"] or time.monotonic() - TYPED["at"] > 20):
+    if after is None and (not TYPED["text"] or (ago := time.monotonic() - TYPED["at"]) > 20 and not (ago < 90 and waits_for_more())):
         return None
     before = TYPED["text"] if after is None else after
     said = " ".join(text.split())
     bare = bare_command(said)
+    if after is None and ago > 20 and len(said.split()) < 4:  # (a word or two after a while may be anything)
+        return None
     if not bare or fixed_request(said) or yes_or_no(said) is not None or CORRECTION.match(said) \
             or WAKE.match(said) or _ABOUT_TEXT.match(bare) or _HUSH.fullmatch(bare) or incomplete(said) or _ENDS_TYPING.fullmatch(_clause(said)):
         return None
     broke_off = bool(_TRAILS.search(before)) or after is None and bool(TYPED.get("left"))
     if re.match(r"(?:(?:can|could|would|will) you|please)\b", said, re.I):
         return None
-    if not broke_off and (_ADDRESSED.match(bare) or len(said.split()) < 2):
+    if not broke_off and (len(said.split()) < 2 or _ADDRESSED.match(bare) and not (_ALSO_TO_IT.match(bare) and len(said.split()) > 2 and not asks_of_the_mac(bare) and waits_for_more())):
         return None
     if any(plan(clause) for clause in split_clauses(said)):
         return None

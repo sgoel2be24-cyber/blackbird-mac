@@ -211,7 +211,7 @@ Things worth knowing when you talk:
   must go as before, and your requests of the last two weeks must still be understood as before. Then one line says what is better, with
   **Install** and **Not now**. What is installed has **Take back**, and stays when a new version comes. It takes 5 to 15 minutes. With "Repair
   itself while I'm away" in Settings (off at first) it does this once a day by itself, plugged in and only while nobody uses the Mac.
-- **Dictate:** say "type …", then keep talking. It clicks the text box itself when the window has just one. The next sentences are typed too, until you give a
+- **Dictate:** say "type …", then keep talking. It clicks the text box itself when the window has just one. While a text for Claude or ChatGPT is still unsent, what you say next is added to it, also "make it …" and questions. The next sentences are typed too, until you give a
   command, ask something, or pause for 20 seconds.
 - **Dictate whole sentences:** say "type what I say". Every sentence after that is typed, questions too, except
   a command it knows ("open Safari"). Nothing is sent until you say "send it". Say "stop typing" or "okay, that's enough" when
@@ -231,7 +231,7 @@ Things worth knowing when you talk:
 - blackbird speaks questions, answers and problems. It doesn't read out "Opened a new tab".
 - Without internet, or when your plan's limit is reached, blackbird says so at once ("No internet", "Limit until 5 PM") and doesn't ask Claude
   again until it makes sense. Instant commands keep working.
-- If Claude doesn't answer within about 3 seconds, blackbird asks again over a new connection. Instant
+- If Claude doesn't answer within about 2 seconds, blackbird asks a second session as well and goes on with the first that answers. Instant
   commands keep working meanwhile. A slow upload (someone sending large files, a weak Wi-Fi) shows here first.
 
 ## Tests

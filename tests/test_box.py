@@ -90,6 +90,19 @@ for said in ("type that", "type that again", "type that in the box", "type that 
 for said in ("type that I'll be ten minutes late", "type that make the title bigger"):
     check(f"“{said}” is done at once", [s.kind for s in sd.plan(said) or []] == ["type"], sd.plan(said))
 
+# ---- what is said next goes on with the text for an assistant, as long as it stands there unsent
+def goes_on(said, ago=5.0, there=True, app="Claude", typed="The lake is too dark in this picture."):
+    w.set([], app=app, title=app, at="Prompt", text=typed if there else ""); sd.TYPED.update(text=typed, at=time.monotonic() - ago, app=app, left="")
+    got = sd.dictation(said); sd.TYPED["text"] = ""; return got
+for said in ("make the water a bit brighter and keep the trees", "like the one we did last week", "who is it for", "what about the boat in the corner"):
+    check(f"“{said}” goes on with it", goes_on(said) == f" {said}", goes_on(said))
+    check("... not when it has been sent, nor in another app", goes_on(said, there=False) is None and goes_on(said, app="Notes") is None, (said, goes_on(said, there=False), goes_on(said, app="Notes")))
+check("“do the same for the second picture” too", goes_on("do the same for the second picture") is not None)
+check("a whole sentence after 40 s too", goes_on("The trees on the left are fine now", ago=40) is not None and goes_on("The trees on the left are fine now", ago=40, there=False) is None)
+check("... but no scrap, and not after two minutes", goes_on("the trees", ago=40) is None and goes_on("The trees on the left are fine now", ago=120) is None)
+for said in ("why have you closed it", "what time is it", "make the window bigger", "click on the blue one", "close the sidebar", "what does this page say", "open another tab", "how did you find it", "turn the volume down", "play some music"):
+    check(f"“{said}” is for blackbird", goes_on(said) is None, goes_on(said))
+
 # ---- "delete what you have written"
 def deletes(there, *wrote, app="Parley", sent=False, ago=0.0):
     w.set([prompt], at="Prompt", text=there); sd.WROTE.update(text="", at=0.0, app="", sent=False, all="")
@@ -106,7 +119,11 @@ for name, args, more in (("there is more of theirs", ("Dear Anna, thank you for 
     error, left = deletes(*args, **more); check(f"{name}: nothing is deleted, Claude looks", bool(error) and left == args[0], (error, left))
 for said in ("delete whatever you wrote", "delete everything that you typed", "please delete what you have written", "remove the text you typed", "delete what I just typed", "take back what you wrote"):
     check(f"“{said}”", [s.label for s in sd.plan(said) or []] == ["delete what was typed"], sd.plan(said))
-for said in ("delete everything", "delete you typed", "delete what is written there", "delete the message you sent"):
+for said in ("delete everything", "clear the text", "delete all of it"):
+    check(f"“{said}”: the same, when only that stands there", [s.label for s in sd.plan(said) or []] == ["delete what was typed"], sd.plan(said))
+w.set([prompt]); sd.WROTE.update(text="", at=0.0, app="", sent=False, all=""); error = sd.run_fast(sd.plan("delete everything"), lambda line: None)
+check("... nothing was typed before: not even a click, Claude looks", bool(error) and w.clicks == w.keys == [], (error, w.clicks, w.keys))
+for said in ("delete everything in the folder", "delete all the files", "delete you typed", "delete what is written there", "delete the message you sent"):
     check(f"“{said}” is something else", [s.label for s in sd.plan(said) or []] != ["delete what was typed"], sd.plan(said))
 
 # ---- talk that asks for nothing

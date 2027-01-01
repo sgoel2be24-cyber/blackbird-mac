@@ -26,7 +26,7 @@ v6, v4 = ("2001:db8::1", 443), ("192.0.2.1", 443)
 sd.socket.getaddrinfo = lambda *a, **k: [(30, 1, 6, "", v6 + (0, 0)), (2, 1, 6, "", v4)]
 sd.socket.create_connection = lambda *a, **k: types.SimpleNamespace(close=lambda: None)
 H = sd.Haiku
-H.START, H.FIRST_START, H.SILENT, H.SPARE = 0.4, 0.8, 0.8, 0.2
+H.START, H.FIRST_START, H.SILENT, H.SPARE, H.RACE, H.FIRST_LATER, H.BOTH = 0.4, 0.8, 0.8, 0.1, 0.2, 0.2, 0.8
 def haiku():
     log.write_text(""); (tmp / "hold").unlink(missing_ok=True)
     h = H(); h.warm(prime=True); return h
@@ -38,14 +38,19 @@ h = haiku()
 trace, shown, took = ask(h, "hello")
 check("a plain request is answered", trace["reply"] == "Fine.", shown)
 trace, shown, took = ask(h, "ONCE please")
-check("a hung request is asked again over a new connection", trace["reply"] == "Fine." and lines().count("start") == 2 and any("asking again" in x for x in shown), (shown, lines()))
+check("a hung request goes to a second session as well, which answers", trace["reply"] == "Fine." and lines().count("start") == 2 and any("second session" in x for x in shown), (shown, lines()))
 check("... within a second", took < 1.0, took)
 check("... which is told what was done before", "hello" in [l for l in lines() if l.startswith("ask") and "ONCE" in l][-1], lines())
 trace, shown, took = ask(h, "after that")
 check("the session still answers after it", trace["reply"] == "Fine.", shown)
-before = h.proc; h.START = 2.0; trace, shown, took = ask(h, "SLOW one"); del h.START; time.sleep(.1)  # (time enough for the reserve to start, also when all files run at once)
-check("a slow answer is waited for: the session in reserve goes again", trace["reply"] == "Fine." and h.proc is before and h.spare is None and lines().count("start") == 3 and not any("asking again" in x for x in shown), (shown, lines()))
-trace, shown, took = ask(h, "a quick one"); check("... and a quick one starts none", trace["reply"] == "Fine." and lines().count("start") == 3, lines())
+before = h.proc; trace, shown, took = ask(h, "SLOW ACT one"); time.sleep(.3)
+check("a slow answer that comes first after all: this session goes on, the second one is closed and does nothing", trace["reply"] == "Clicked it." and h.proc is before and sum(l.startswith("act ") for l in lines()) == 1, (shown, lines()))
+starts = lines().count("start"); trace, shown, took = ask(h, "a quick one"); check("... and a quick one needs no second", trace["reply"] == "Fine." and lines().count("start") == starts, lines())
+for n in range(6): trace, shown, took = ask(h, f"ONCE ACT, number {n}")
+check("six silences: the second session does it, once each", trace["reply"] == "Clicked it." and sum(l.startswith("act ") for l in lines()) == 7 and took < 0.8, (took, lines()))
+was = h.proc; threading.Timer(0.3, h.interrupt).start(); trace, shown, took = ask(h, "HANG ACT"); time.sleep(.2)
+check("stop while both are asked: nothing is done", trace.get("stopped") and took < 1 and sum(l.startswith("act ") for l in lines()) == 7, (took, shown, lines()))
+trace, shown, took = ask(h, "hello there"); check("no second session is left open", h.spare is None and trace["reply"] == "Fine.", shown)
 trace, shown, took = ask(h, "HANG now")
 check("a request that hangs every time is given up", not trace["ok"] and any("not answering" in x for x in shown) and took < 4, (took, shown))
 trace, shown, took = ask(h, "HANG once more")
@@ -53,7 +58,7 @@ check("... and the next one that hangs, sooner", trace.get("silent") and not tra
 trace, shown, took = ask(h, "hello again")
 check("and the next request works, told what happened before", trace["reply"] == "Fine.", shown)
 trace, shown, took = ask(h, "ONCE again please")
-check("... and it answers again, so it is asked twice again", trace["reply"] == "Fine." and any("asking again" in x for x in shown), shown)
+check("... and it answers again, so it is asked twice again", trace["reply"] == "Fine." and any("second session" in x for x in shown), shown)
 def dead(*a, **k): raise OSError()
 def half(address, limit): return (time.sleep(limit), dead()) if address == v6 else types.SimpleNamespace(close=lambda: None)
 sd.socket.create_connection = half; t = time.monotonic()
@@ -395,7 +400,7 @@ sd.TYPED.update(text="", at=0.0, app="")
 check("... else Haiku knows what", labels("Search it") == [], labels("Search it")); sd.MAC.in_search_field = real_field
 # a text of several lines goes in at once, and your clipboard comes back
 import AppKit
-board = AppKit.NSPasteboard.pasteboardWithName_("blackbird-test"); board.clearContents(); board.setString_forType_("mine", AppKit.NSPasteboardTypeString)
+board = AppKit.NSPasteboard.pasteboardWithName_(f"blackbird-test-{os.getpid()}"); board.clearContents(); board.setString_forType_("mine", AppKit.NSPasteboardTypeString)
 real_board, sd._clipboard, went = sd._clipboard, (lambda: board), []
 text_on = lambda: str(board.stringForType_(AppKit.NSPasteboardTypeString))
 real_keys, real_typing = getattr(Hands, "press_keys", None), getattr(Hands, "type_text", None)
