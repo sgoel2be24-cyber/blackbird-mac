@@ -214,7 +214,7 @@ def number_there(typed: str = "") -> bool:
     """Does the field the keyboard is in hold a number, and nothing else? A country code ("+91") stays when a telephone number is typed after it."""
     try:
         focus = get(app_element(S["focused_pid"]()), "AXFocusedUIElement")
-        if focus is None or get(focus, "AXRole") not in _FIELDS | {"AXIncrementor"} or get(focus, "AXRole") == "AXTextArea":
+        if focus is None or get(focus, "AXRole") not in _FIELDS | {"AXIncrementor"} or get(focus, "AXRole") == "AXTextArea" or date_at_keyboard() is not None:
             return False
         value = get(focus, "AXValue")
         if re.fullmatch(r"\s*\+\d{1,3}\s*", str(value or "")) and len(re.findall(r"\d", typed)) >= 6 and not typed.strip().startswith("+"):
@@ -458,6 +458,183 @@ def set_number(name: str, number: str, by: bool = False, clicked: bool = False, 
         SET.update(earlier=earlier, focus=e, name=name or re.sub(r"\(.*?\)", "", _called(e)).strip(), field=e, was=_written(_exactly(had)), pid=S["focused_pid"](), at=time.monotonic(),
                    page=page, box=box, now=number)
     _FIELD_AT.clear()  # (it was read before the number changed)
+
+
+# ---------------------------------------------------------------- dates and times on a page
+#
+# A browser's own field for a date is made of small ones: month, day, year, and hour, minutes, am/pm. What is typed goes into the one that has the
+# keyboard, Safari does not go on to the next by itself, and a date that lacks a part counts as none at all. In two of four job forms the date stayed
+# empty, and nobody noticed (SkyBench, 2027-01-01). So each part is given the keyboard, gets its figures, and is read again.
+
+DATE_FIELDS = {"AXDateTimeArea", "AXDateField", "AXTimeField"}  # (Safari's, and Chrome's two)
+_DATE_PARTS = ("year", "month", "day", "hour", "minute", "second")
+_MONTHS = {name: n for n, name in enumerate("january february march april may june july august september october november december".split(), 1)}
+_MONTH = "|".join(f"{name[:3]}(?:{name[3:]})?" if name != "september" else "sept?(?:ember)?" for name in _MONTHS)
+
+
+def date_parts(field) -> list[tuple[str, Any, int | str | None, bool]]:
+    """The parts of a date field as they stand there: (what it is, the part, what it holds, has it the keyboard)."""
+    found, todo, safari = [], [(field, 0)], get(field, "AXRole") == "AXDateTimeArea"
+    while todo:
+        e, deep = todo.pop()
+        role, title, value, told, focused = many(e, ["AXRole", "AXTitle", "AXValue", "AXValueDescription", "AXFocused"])
+        if role != "AXIncrementor":
+            todo += [(k, deep + 1) for k in reversed(children(e))] if deep < 7 and role != "AXPopUpButton" else []
+            continue
+        called, told = str(title or "").lower(), str(told or "").strip().lower()
+        kind = next((k for k in _DATE_PARTS if called.startswith(k)), "half")
+        if kind == "half":  # (Safari says PM of an empty one, too, and -1)
+            holds = told[0] if told in ("am", "pm") and not (isinstance(value, (int, float)) and value < 0) else None
+        else:
+            holds = int(value) if isinstance(value, (int, float)) and (value > 0 or value == 0 and (safari and kind in ("minute", "second") or told == "00")) else None  # (Safari's empty minutes say 0 like its full hour)
+        found.append((kind, e, holds, bool(focused)))
+    return found
+
+
+def date_shown(field, parts: list | None = None) -> str:
+    """What a date field holds: "2027-05-14", "17:30", "2027-05-14 17:30". "": nothing."""
+    # (Its own value is not to be trusted: Safari gives today's date for an empty one, Chrome the one from before, 2027-01-01)
+    there = {kind: holds for kind, _, holds, _ in (date_parts(field) if parts is None else parts)}
+    if all(holds is None or kind in ("minute", "second") and not holds for kind, holds in there.items()):
+        return ""
+    if missing := [{"half": "am or pm"}.get(kind, kind) for kind, holds in there.items() if holds is None]:
+        return f"not complete: no {', no '.join(missing)}"
+    hour = there.get("hour")
+    if there.get("half") and hour is not None:
+        hour = hour % 12 + 12 * (there["half"] == "p")
+    day = "-".join(f"{there[k]:0{4 if k == 'year' else 2}d}" for k in ("year", "month", "day") if k in there)
+    return " ".join(x for x in (day, f"{hour:02d}:{there.get('minute') or 0:02d}" if hour is not None else "") if x)
+
+
+def date_meant(text: str, kinds: list[str]) -> dict[str, int] | None:
+    """The year, month, day, hour and minute these words name, for a field with these parts. None: they are no date and no time.
+    With strokes ("05/14/2027") the day and the month come in the field's own order."""
+    said, found = f" {' '.join(re.sub(r'(?<=[0-9])t(?=[0-9])', ' ', text.strip().lower()).replace(',', ' ').split())} ", {}
+
+    def take(pattern: str) -> re.Match | None:
+        nonlocal said
+        if m := re.search(rf"(?<![\w/:.-])(?:{pattern})(?![\w/:-])", said):
+            said = said[:m.start()] + " " + said[m.end():]
+        return m
+    if m := take(r"(\d{1,2})[:.](\d\d)(?::(\d\d)(?:\.\d+)?)? ?([ap])\.?m\.?") or take(r"(\d{1,2}):(\d\d)(?::(\d\d)(?:\.\d+)?)?()") or take(r"(\d{1,2})()() ?([ap])\.?m\.?"):
+        hour, half = int(m[1]), m[4]
+        if half and not 1 <= hour <= 12:
+            return None
+        found.update(hour=hour % 12 + 12 * (half == "p") if half else hour, minute=int(m[2] or 0), second=int(m[3] or 0))
+    elif m := take("noon|midday|midnight"):
+        found.update(hour=0 if m[0] == "midnight" else 12, minute=0, second=0)
+    elif "day" not in kinds and "hour" in kinds and (m := take(r"([01]\d|2[0-3])([0-5]\d)")):
+        found.update(hour=int(m[1]), minute=int(m[2]), second=0)
+    first, second = sorted(("day", "month"), key=lambda k: kinds.index(k) if k in kinds else 9)
+    if m := take(r"(\d{4})[-/.](\d{1,2})(?:[-/.](\d{1,2}))?"):
+        found.update(year=int(m[1]), month=int(m[2]), **({"day": int(m[3])} if m[3] else {}))
+    elif m := take(r"(\d{1,2})[-/. ](\d{1,2})[-/. ](\d{4})"):
+        a, b = int(m[1]), int(m[2])
+        found.update({first: a, second: b, "year": int(m[3])})
+        if found["month"] > 12 >= found["day"]:  # (it can only be meant the other way round)
+            found.update(day=found["month"], month=found["day"])
+    elif m := take(rf"(\d{{1,2}})(?:st|nd|rd|th)?(?: of)?[ -]({_MONTH})\.?(?:[ -](\d{{4}}))?"):
+        found.update(day=int(m[1]), month=_month(m[2]), **({"year": int(m[3])} if m[3] else {}))
+    elif m := take(rf"({_MONTH})\.? (\d{{1,2}})(?:st|nd|rd|th)?(?: (\d{{4}}))?") :
+        found.update(day=int(m[2]), month=_month(m[1]), **({"year": int(m[3])} if m[3] else {}))
+    elif m := take(rf"({_MONTH})\.? (\d{{4}})"):
+        found.update(month=_month(m[1]), year=int(m[2]))
+    elif "day" in kinds and (m := take(r"\d{8}")):
+        figures, at, read = m[0], 0, {}
+        for kind in [k for k in kinds if k in ("year", "month", "day")]:
+            read[kind], at = int(figures[at:at + (4 if kind == "year" else 2)]), at + (4 if kind == "year" else 2)
+        if not _a_day(read):
+            read = {"year": int(figures[:4]), "month": int(figures[4:6]), "day": int(figures[6:])}
+        found.update(read)
+    if not found or re.sub(r"\b(?:at|on|the|of|o'clock|mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|satur|sat|sun)(?:day)?\b", " ", said).strip(" .") \
+            or not _a_day(found) or found.get("hour", 0) > 23 or found.get("minute", 0) > 59 or found.get("second", 0) > 59:
+        return None
+    return found
+
+
+def _month(word: str) -> int:
+    return next(n for name, n in _MONTHS.items() if name[:3] == word[:3])
+
+
+def _a_day(read: dict[str, int]) -> bool:
+    try:
+        return bool(datetime.date(read.get("year", 2000), read.get("month", 1), read.get("day", 1)))
+    except ValueError:
+        return False
+
+
+def date_at_keyboard():
+    """The date field the keyboard is in, or None."""
+    try:
+        e = get(app_element(S["focused_pid"]()), "AXFocusedUIElement")
+        for _ in range(7 if get(e, "AXRole") in DATE_FIELDS | {"AXIncrementor"} else 0):
+            if e is None or get(e, "AXRole") in DATE_FIELDS:
+                return e
+            e = get(e, "AXParent")
+    except Exception:
+        pass
+    return None
+
+
+def date_field(name: str, box: tuple | None = None):
+    """The date field of this name (or "#12", or at this place) in the window in front, or None."""
+    if m := re.fullmatch(r"#(\d+)", name.strip()):
+        name, box = S["known_look"]().get(int(m[1]), ("", "", None))[1:]
+        if box is None:
+            return None
+    if box is None:
+        S["D"].snapshot()
+    there, want = list(getattr(S["D"].seen, "dates", ())), set(plain(name).split())
+    if box is not None:
+        return next((e for _, at, e in there if _same(at, box)), None)
+    found = [(plain(called) != plain(name), len(called), n) for n, (called, _, _) in enumerate(there) if want and want <= set(plain(called).split())]
+    return there[min(found)[2]][2] if found else None
+
+
+def fill_date(field, text: str, name: str = "") -> None:
+    """Put this date, this time, or both into a date field, part by part. An error says what it holds when something is missing."""
+    keys_arrived()
+    parts, called = date_parts(field), name or _called(field) or "this field"
+    kinds = [kind for kind, *_ in parts]
+    if not kinds or (want := date_meant(text, kinds)) is None:
+        raise LookupError(f"{called!r} takes a {' and a '.join(w for w, k in (('date (2027-05-14)', 'day'), ('month (2027-05)', 'month'), ('time (17:30)', 'hour')) if k in kinds and not (k == 'month' and 'day' in kinds)) or 'date'}, "
+                          f"and {text!r} is none: nothing was typed")
+    if "half" in kinds and "hour" in want:
+        want["half"], want["hour"] = "p" if want["hour"] > 11 else "a", want["hour"] % 12 or 12
+    actuator = S["D"].actuator
+    for kind, e, holds, _ in parts:
+        if kind not in want or holds == want[kind] and holds:
+            continue
+        keys = want[kind] if kind == "half" else f"{want[kind]:0{4 if kind == 'year' else 2}d}"
+        for attempt in range(3):
+            AXUIElementSetAttributeValue(e, "AXFocused", True)
+            if soon(lambda: get(e, "AXFocused"), 0.25) is None and (box := frame(e)) is not None:
+                actuator.click(round(box[0] + box[2] / 2), round(box[1] + box[3] / 2))
+                soon(lambda: get(e, "AXFocused"), 0.25)
+            for key in ("up",) if kind == "half" and attempt else keys:
+                actuator.press_keys([key])
+            if soon(lambda: (next((h for _, p, h, _ in date_parts(field) if p == e), None) or 0) == want[kind], 0.3):
+                break
+            time.sleep(0.05)
+    now = date_parts(field)
+    if wrong := [kind for kind, _, holds, _ in now if kind in want and (holds or 0) != want[kind]]:
+        raise LookupError(f"{called!r} did not take {text!r}: it shows “{date_shown(field, now) or 'nothing'}” now")
+    if missing := [kind for kind, _, holds, _ in now if holds is None and kind not in want]:
+        raise LookupError(f"{called!r} is {date_shown(field, now)}. Give all of it at once: " + " ".join(w for w, k in (("2027-05-14", "day"), ("17:30", "hour")) if k in kinds))
+
+
+def set_field(name: str, value: str) -> None:
+    """ 'set "Start date" to 2027-05-14', 'set "Scale" to 120': a date, a time or a number."""
+    if (field := date_field(name)) is not None:
+        return fill_date(field, value, name if not name.startswith("#") else "")
+    if m := re.fullmatch(r"#(\d+)", name.strip()):
+        name = S["known_look"]().get(int(m[1]), ("", ""))[1]
+    if not re.fullmatch(_NUMBER_SET, value, re.I):
+        raise LookupError(f"{name!r} is no field for a date or a time here: click it, then type")
+    set_number(name, value.rstrip(" %"), told=True)
+
+
+_NUMBER_SET = r"[-+]?\d+(?:\.\d+)?(?: ?%)?|\d{1,3}(?:,\d{3})+|\d{1,3}(?::\d\d){1,3}(?:\.\d+)?"
 
 
 def _page(e) -> tuple[Any, str, str]:
@@ -2194,6 +2371,16 @@ def _items_shown(pid: int, box: tuple[float, float, float, float]) -> list[tuple
     return found
 
 
+def _menu_items(pid: int, box: tuple[float, float, float, float]) -> list[tuple[str, Any]]:
+    """All the items of an open menu, also those beyond the edge of the screen: (name, element)."""
+    x, y, w, h = box
+    for down in (18, 30, 46, h / 2):
+        e = at_point(pid, x + w / 2, y + min(down, h - 4))
+        if e is not None and get(e, "AXRole") == "AXMenuItem" and (menu := get(e, "AXParent")) is not None and get(menu, "AXRole") == "AXMenu":
+            return [(name, k) for k in children(menu) if (name := str(get(k, "AXTitle") or get(k, "AXValue") or "").strip())]
+    return []
+
+
 def _of_these(item: str, names: list[str]) -> str | None:
     """The one of these names that is meant: the same, else the first that begins so, else the only one with these words."""
     want = plain(item)
@@ -2207,10 +2394,14 @@ def _of_these(item: str, names: list[str]) -> str | None:
 
 
 def choose(item: str, where: str) -> None:
-    """Take this one from a list that opens at a click (font, size, country). It is clicked where it shows. Its letters are typed only into an
-    open list too long to show it: on 2026-12-24 "Huge", and later "Large", landed in the mail and took the place of a line."""
+    """Take this one from a list that opens at a click (font, size, country). Its item is pressed by itself, whether it shows or not. A page that does not
+    allow that gets a click where it shows. (In a list cut off by the edge of the screen the items move away under the pointer: "Master" took the
+    "Doctorate" below it, in every one of four job forms, 2027-01-01.) Its letters are typed only into an open list too long to show it: on 2026-12-24
+    "Huge", and later "Large", landed in the mail and took the place of a line."""
     D = S["D"]
     pid, spot = target().pid, S["find_spot"](where)
+    if spot.box is not None and (field := date_field(where, tuple(spot.box))) is not None:
+        return fill_date(field, item, spot.name)
     alike = lambda a, b: plain(a) == plain(b) if plain(b) else a.strip().lower() == b.strip().lower()  # ("On" is one of the words plain() leaves out)
     was = {(e.name, e.box) for e in D.snapshot().elements if alike(e.name or "", item)}
     soon(lambda: not menu_open(pid), 0.6)  # (one that still fades out is not the one that opens now)
@@ -2233,11 +2424,22 @@ def choose(item: str, where: str) -> None:
         raise LookupError(f"{where!r} has no {item!r}. It has: {', '.join(names[:30])}")
     if alike(chosen(), item):
         return
-    is_it = lambda name: plain(name) in plain(chosen()) if plain(name) else alike(chosen(), name)
+    is_it = lambda name: bool(re.search(rf"(?<!\w){re.escape(plain(name))}(?!\w)", plain(chosen()))) if plain(name) else alike(chosen(), name)
     D.actuator.click(spot.x, spot.y)
     end = time.monotonic() + 2.0
     while time.monotonic() < end:
         if menu := next((box for number, box in _menu_windows(pid).items() if number not in fading and box[3] > 12), None):
+            if items := _menu_items(pid, menu):
+                if (name := _of_these(item, [n for n, _ in items])) is None:
+                    refuse([n for n, _ in items])
+                e = next(e for n, e in items if n == name)
+                if get(e, "AXEnabled") is False:
+                    D.actuator.press_keys(["esc"])
+                    raise LookupError(f"{name!r} is greyed out in {where!r} right now")
+                if press(e) and soon(lambda: not menu_open(pid) or chosen() and is_it(name), 0.8):
+                    if chosen() and soon(lambda: is_it(name), 0.6) is None:
+                        raise LookupError(f"{item!r} could not be chosen in {where!r}: {chosen()!r} is chosen now")
+                    return
             shown = _items_shown(pid, menu)
             names = list(dict.fromkeys([str(get(e, "AXTitle") or get(e, "AXValue") or "").strip() for k in children(button) for e in (children(k) or [k])
                                         if get(e, "AXRole") == "AXMenuItem"] if button is not None else [])) or [n for n, _ in shown]
@@ -2375,8 +2577,9 @@ def in_text(c: str) -> list | None:
         return one(c, lambda: style_words(m.group(2), _STYLES[m.group(1).lower()]))
     if m := full(rf"choose {quoted[:-1]}[\"'”’] (?:in|from|for) (?:the )?[\"'“‘]?([^\"“”]+?)[\"'”’]?(?: (?:list|menu|dropdown|pop-?up))?", c, re.I):
         return one(c, lambda: choose(m.group(1), m.group(2)))
-    if m := full(rf"set (?:the )?{quoted} to [\"'“‘]?([-+]?\d+(?:\.\d+)?|\d{{1,3}}(?:,\d{{3}})+|\d{{1,3}}(?::\d\d){{1,3}}(?:\.\d+)?)[\"'”’]? ?%?", c, re.I):
-        return one(c, lambda: set_number(m.group(1), m.group(2), told=True))
+    if (m := full(rf"set (?:the )?(?:{quoted}|(#\d+)) to [\"'“‘]?(.+?)[\"'”’]?( ?%)?", c, re.I)) \
+            and (full(_NUMBER_SET, m.group(3), re.I) or date_meant(m.group(3), ["month", "day", "year", "hour", "minute"]) or full(r"\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}(?:[ T]\d.*)?", m.group(3))):  # (30 February: it is told that there is none)
+        return one(c, lambda: set_field(m.group(1) or m.group(2), m.group(3)))
     if m := full(rf"find (?:the )?(?:scene|moment|spot|place)(?: (?:where|with|of))? {quoted}", c, re.I):
         return one(c, lambda: find_scene(m.group(1)))
     if m := full(rf"enter {quoted}|enter (?:the )?(?!return\b|text\b|key\b|full ?screen\b)(.+?)(?: {_KINDS})?", c, re.I):

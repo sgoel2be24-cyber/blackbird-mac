@@ -38,6 +38,7 @@ def handle(text, out, note=""):
 handle.compose = lambda text, extra="": text
 live = sd.Live(handle, NoHaiku(), lines)
 voice = sd.Voice.__new__(sd.Voice)
+voice.told_at = -1e9
 voice.live, voice.printer, voice.speaker, voice.talker = live, lines, None, None
 voice.speaking, voice.quiet_since, voice.spoken, voice.listening = False, 0.0, "", True
 voice.loudest, voice.warned, voice.opened, voice.closing = 1.0, True, time.monotonic(), False

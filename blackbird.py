@@ -161,6 +161,7 @@ select "<words>" | select 2nd "<words>" | select last "<words>" | select paragra
 underline every "<words>" | bold every "<words>" | italic every "<words>"
 choose "<item>" in "<list>"               opens a list or menu on the page (font, size, country) and takes this one
 set "<name of a field>" to <number>       a value (scale, exposure, size): the number that stands there is replaced
+set "<name of a field>" to 2027-05-14     a date, a time (17:30) or both, in a field made for it: no click before, all its parts are filled
 enter "<folder or file>"                  opens it from the Finder window in front
 find scene "<what is to be seen>"         in the video in front (QuickTime, YouTube): looks through all of it in seconds, stops at the best place, paused
 hover <#id | words>                       only moves the pointer there: tooltips, buttons that show under it
@@ -732,6 +733,7 @@ class Desktop:
         with self._read_lock, swept():
             read = self.reader.snapshot(max_elements=max_elements, timeout_s=timeout_s, window=window)
             self.seen.on_page, self.seen.numbers = getattr(self.reader, "on_page", 1), list(getattr(self.reader, "numbers", ()))
+            self.seen.dates = list(getattr(self.reader, "dates", ()))
             return read
 
     def ensure_web_tree(self, window) -> str:
@@ -832,6 +834,7 @@ def _pruning_reader():
         on_page = 0  # elements of the last walk that belong to a web page
         unplaced = 0  # visited nodes without a position, which cannot be pruned
         numbers: list[tuple[str, Any]] = []  # fields made for a number: (name, place)
+        dates: list[tuple[str, Any, Any]] = []  # fields made for a date or a time: (name, place, the field)
         _boxes: dict[int, tuple[Any, Any]] = {}
         _roles: dict[int, tuple[Any, Any]] = {}
 
@@ -851,6 +854,13 @@ def _pruning_reader():
             never reached look. Keep visible text too, named by what it says."""
             element = super()._element(node, element_id, box, area)
             if box is None or box[2] <= 0 or box[3] <= 0:
+                return element
+            if self._attribute(node, "AXRole") in MAC.DATE_FIELDS:
+                parts, seen = MAC.date_parts(node), clip(box, area)
+                element = Element(id=element_id, role="textbox", name=self._name(node), value=MAC.date_shown(node, parts), box=box, enabled=self._attribute(node, "AXEnabled") is not False,
+                                  focused=any(focused for *_, focused in parts), description="time" if parts and not any(kind in ("month", "day", "year") for kind, *_ in parts) else "date",
+                                  visible=seen[2] >= min(4, box[2]) and seen[3] >= min(4, box[3]) and not self._attribute(node, "AXHidden"))
+                self.dates.append((element.name, element.box, node))
                 return element
             if box[2] >= 30 and self._attribute(node, "AXRole") == "AXIncrementor":  # a field for a number on a page (in an app it is only the two small arrows)
                 value, seen = self._attribute(node, "AXValue"), clip(box, area)
@@ -929,7 +939,7 @@ def _pruning_reader():
         def _pruned_walk(self, window, budget, area):
             elements, stack, partial = [], [(window, area, False)], False
             self.unplaced = self.on_page = 0
-            self.numbers = []
+            self.numbers, self.dates = [], []
             beyond = self._beyond(window, area)
             while stack:
                 node, area, web = stack.pop()
@@ -945,6 +955,8 @@ def _pruning_reader():
                 if web and (view := next((v for n, v in beyond if node == n), None)) is not None:
                     area = inside = view
                 children = self._attribute(node, "AXChildren") or []
+                if web and self._attribute(node, "AXRole") in MAC.DATE_FIELDS:  # (its parts are no fields of their own)
+                    children = [k for k in children if self._attribute(k, "AXRole") == "AXPopUpButton"]
                 child_areas = self._child_areas(children, inside)
                 for child, child_area in reversed(list(zip(children, child_areas, strict=True))):
                     try:
@@ -1286,6 +1298,8 @@ def find_spot(description: str, wait: float | None = None, changed: bool = False
     changed: a step before it clicked or typed here, so what is missing has probably gone (2026-12-22: "click Next"
     after a prompt that had already gone on took 5.5 s, 3 of them in the picture search)."""
     description = description.strip()
+    if m := re.fullmatch(r"[\"“‘']([^\"“”]+)[\"”’']((?: \w+){0,2})", description):  # (click "Save" button: the marks are not on the screen, and took 8.9 s to be looked for, 2027-01-01)
+        description = (m[1] + m[2]).strip()
     if m := re.fullmatch(r"#(\d+)", description):
         return _spot_for_id(int(m.group(1)))
     if m := re.fullmatch(r"(?:click )?(?:at )?\(?(\d+)\s*,\s*(\d+)\)?", description):
@@ -3702,6 +3716,7 @@ def into_the_box() -> Spot | None:
         return None
     try:
         there = [e for e in D.snapshot(timeout_s=1.0).elements if e.visible and e.enabled and e.role in {"textbox", "combobox"} and e.box[2] >= 120 and e.box[3] >= 14
+                 and getattr(e, "description", "") not in ("date", "time")
                  and not _ADDRESS_FIELD.search(e.name or "")]
         to_write = [e for e in there if e.role == "textbox" and not _SEARCH_FIELD.search(e.name or "")] or there  # (a page that has only a search is searched)
         inner = [e for e in to_write if not any(o is not e and _inside(o.box, e.box) and tuple(o.box) != tuple(e.box) for o in to_write)]  # (a box within a box is one)
@@ -3843,7 +3858,12 @@ def run_step(step: Step, run: Run, more: "bool | Callable[[], bool]", spot: Spot
             MAC.select_all()  # just clicked, and it stands there already: it is meant to stand there once ("BlackbirdBlackbird" as the subject, 2026-12-24)
         if step.kind == "type" and run.all:
             MAC.all_selected(run.all)  # (else the first letters come before the selection)
-        step.run()
+        if step.kind == "type" and len(str(step.data[0])) > 4 and (field := MAC.date_at_keyboard()) is not None:  # (up to four figures: one part of it, by somebody who goes through them)
+            MAC.fill_date(field, str(step.data[0]))
+            if step.data[1]:
+                D.actuator.press_keys(["enter"])
+        else:
+            step.run()
     if step.kind == "type":
         MAC.SENT.update(text=str(step.data[0]), at=time.monotonic())
     elif step.kind == "click" or step.kind == "keys" and step.data == ["tab"]:
@@ -4596,9 +4616,12 @@ def _spot_for_id(n: int) -> Spot:
 
 
 def _look_line(n: int, e) -> str:
-    line = f"#{n} {e.role}"
+    made_for = getattr(e, "description", "") if e.role == "textbox" else ""  # (a field for a date, or for a time)
+    line = f"#{n} {made_for if made_for in ('date', 'time') else e.role}"
     if e.name:
         line += f' "{" ".join(e.name.split())[:70]}"'
+    if made_for in ("date", "time") and not e.value:
+        line += " (empty)"
     if e.value and e.value != e.name:
         line += f' = "{" ".join(str(e.value).split())[:50]}"'
     flags = [f for f, on in (("focused", e.focused), ("disabled", not e.enabled),

@@ -191,7 +191,7 @@ if HALF == "pretend":
         done, p, lines = [], Pretend(answers, after), Lines()
         def handle(text, out, note=""): done.append((round(p.now(), 2), text))
         handle.compose = lambda text, extra="": text
-        v = sd.Voice.__new__(sd.Voice); v.live = sd.Live(handle, NoHaiku(), lines); v.printer = lines; v.speaker = v.talker = None
+        v = sd.Voice.__new__(sd.Voice); v.live = sd.Live(handle, NoHaiku(), lines); v.printer = lines; v.speaker = v.talker = None; v.told_at = -1e9
         v.speaking, v.quiet_since, v.spoken, v.listening, v.key, v.pressed_at, v.by_press = False, 0.0, "", False, None, 0.0, False
         v.loudest, v.warned, v.opened, v.closing, v.came_from, v.switch = 1.0, True, time.monotonic(), False, None, threading.Lock()
         v.current = v.last_heard = v.skip = ""; v.partial_at = 0.0
