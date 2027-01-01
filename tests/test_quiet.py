@@ -52,7 +52,7 @@ sound, sd.sound_playing = sd.sound_playing, lambda: False
 FAINT = sd.Voice.FAINT
 for said in ["He went to the market with his brother yesterday", "She told me about the wedding and the food", "Yeah and then we had some rice there"]:
     check(f"talk in the room, heard by one of two: {said[:44]}", Room().hears(said) is None, Room().hears(said))
-    check("... heard by both, it is for blackbird as ever", Room().hears(said, apple="went to the market") == (said, ""))
+    check("... heard by both, it reaches Claude, which may stay silent", Room().hears(said, apple="went to the market") == (said, sd.Voice.TALK))
 room = Room(); room.hears("He went to the market with his brother yesterday"); check("... and the log says so, quietly", len(room.lines) == 1 and "\033[2m" in room.lines[0], room.lines)
 for said in ["Open YouTube", "Close this tab", "Scroll down", "New tab", "Play the second video"]:
     check(f"a command is done, whoever heard it: {said}", Room().hears(said) is not None and "?" not in Room().hears(said)[1], Room().hears(said))
@@ -65,13 +65,13 @@ check("heard well: Claude decides", Room().hears(said, sure=-0.05) == (said, FAI
 check("right after something was done it is about that", Room(acted=time.monotonic() - 4).hears(said) == (said, FAINT))
 check("an answer to a question goes as it is", Room(answer=True).hears(said) == (said, ""))
 check("while it types what you say: that is text", Room(dictates=True).hears(said) == (said, "") and Room(taking={"at": 0}).hears(said) == (said, ""))
-check("a Mac where Apple's recognizer hears nothing at all: all of it counts", Room(both=0).hears(said) == (said, ""))
+check("a Mac where Apple's recognizer hears nothing at all: all of it counts", Room(both=0).hears(said) == (said, sd.Voice.TALK))
 room = Room()
 for _ in range(3): room.hears("Open YouTube and play some jazz", sure=-0.1)
 check("it stopped in the middle (three clear requests missed): all of it counts again", room.hears(said) == (said, ""), room.hears(said))
 room.hears("Open YouTube", apple="open youtube"); room.me.told_at = -1e9; check("... until it hears again", room.hears(said) is None)
 room = Room(); room.me._think_ahead("He went to the market with his brother", "He went to the market with his brother"); check("no head start for it either", room.got == [], room.got)
-room.me.current = "he went to the market"; room.me._think_ahead("He went to the market with his brother", ""); check("... but for what both hear", len(room.got) == 1 and room.got[0][1] == "", room.got)
+room.me.current = "he went to the market"; room.me._think_ahead("He went to the market with his brother", ""); check("... but for what both hear", len(room.got) == 1 and room.got[0][1] == sd.Voice.TALK, room.got)
 sd.sound_playing = sound
 check("Claude is told to type long text, not to ask", 'Never ask "Type that?"' in sd.SYSTEM and "unsent" in sd.SYSTEM)
 

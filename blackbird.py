@@ -2212,6 +2212,11 @@ _OTHER_WORDS = [(re.compile(said), words, where) for said, words, where in (
       for name, mark in (("colon", ":"), ("semicolon", ";"), ("comma", ","), ("full stop|period|dot", "."), ("question mark", "?"), ("exclamation (?:mark|point)", "!"))),
 )]
 SCROLLED = ["down"]  # the way of the last scroll: "keep scrolling"
+# "Type that I'll be late", "type that the picture is too dark": the "that" is not part of the text (the rules typed it until 2026-12-31, Claude never did).
+# "Type that last line again" and "type that in the box" are about something that stands there: those are for Claude.
+_THAT_SAYS = (r"that(?=\s+(?:(?:i|you|he|she|it|we|they)(?:['’]\w+)?|there(?:['’]s)?|everything|everybody|everyone|nothing|nobody|somebody|someone|something)\b(?!\W*$)"
+              r"|\s+(?:this|these|those|my|your|his|her|our|their|the(?! same\b)|an?(?! (?:few|couple|second|third)\b)|please|yes|yeah|no|let['’]?s|if|will|would|should|can|could|do|don['’]?t|does|did|"
+              r"what|why|how|when|where|who|make|use|add|give|change|try|build|remove|fix|keep|create|show|tell|send|open|write|find|check|start|put)\b\s+\S)")
 # "write a poem about rain" typed just those words: these are for Haiku to write. "type …" is typed as said.
 _TO_WRITE = re.compile(r"write\s+(?:me\s+|us\s+|him\s+|her\s+|them\s+)?(?:(?:a|an|the|some|my|another|one)\s+)(?:[\w'-]+\s+){0,3}?"
                        r"(?:poem|essay|stor(?:y|ies)|letter|e-?mail|mail|message|song|lyrics|paragraph|summary|reply|response|answer|blog|post|"
@@ -2220,7 +2225,7 @@ _TO_WRITE = re.compile(r"write\s+(?:me\s+|us\s+|him\s+|her\s+|them\s+)?(?:(?:a|a
                        r"haiku|limerick|sonnet|verse|rhyme|rap|ode|riddle|slogan|tagline|headline|toast|dialogue|scene|outline|conclusion|invitation|apology|greeting|"
                        r"birthday wish|wish|text about|bit about|few words about)s?\b"
                        r"|write\s+(?:me\s+|us\s+)?(?:a|an|some|another)\s+(?:[\w'-]+\s+){1,3}about\b"
-                       r"|(?:write|type)\s+(?:something|anything|whatever|it|this|that|them)\b(?!\s+(?:is|was|are|will|can|has|should|would)\b)"
+                       rf"|(?:write|type(?!\s+{_THAT_SAYS}))\s+(?:something|anything|whatever|it|this|that|them)\b(?!\s+(?:is|was|are|will|can|has|should|would)\b)"
                        r"|(?:write|type)\s+(?:in\s+)?(?:my|his|her|their|our)\s+(?:(?:full|first|last|own|whole|home|work|private)\s+){0,2}(?:name|surname|address|e-?mail(?:\s+(?:address|id))?|mail\s+address|(?:(?:phone|mobile|cell|telephone)\s+)?number|birthday|date of birth|post ?code|zip ?code)$"
                        r"|write\s+(?:back\b|to\s+(?:my|his|him|her|our|them|the|(?-i:[A-Z])(?!o\b)\w+)\b|(?!(?i:thanks?|sorry|yes|yeah|no|nope|ok|okay|great|sure|cool|wow|perfect|glad|happy|hope|hi|hello|hey|good|nice|lovely|so|now|all|and|but|note|remember|know|think|i|we|you|he|she|they|it|is|welcome|get|got|call|come|coming|go|going|step|look|be|give|bring|take|send|write|way|right|back|please|everything|nothing|anything|something)\b)(?-i:[A-Z])\w+\s+(?:that|back|an?\s+(?:e-?mail|mail|message|note|letter|text))\b|(?:him|her|them)\s+that\b|"
                        r"down\s+(?:the|his|her|their|its|all|every)\s+\w+$)", re.I)  # "write to Anna that I'm late" was typed, "to Anna" and all
@@ -2782,6 +2787,8 @@ def _parse(cmd: str) -> list[Step] | None:
 
     if takes_dictation(c):
         return None  # it is about what you will say (Live.submit)
+    if _WHAT_YOU_WROTE.fullmatch(low):
+        return [_take_out()]
     if (m := _TYPE_WORD.match(c)) and (not _TO_WRITE.match(c) or m.group().rstrip().endswith((",", ":", ".")) or re.match(
             r"\w+ (?:a |an |the )?(?:message|note|reply|text|comment|line)\s+(?:saying|that says|which says|to say)\b", c, re.I)):
         text, then = typed_words(c)
@@ -3680,6 +3687,61 @@ def own_search_field() -> Spot | None:
              and _SEARCH_FIELD.search(e.name or "") and not _ADDRESS_FIELD.search(e.name or "")]
     best = max(found, key=lambda e: (e.box[2] >= 150, -e.box[1]), default=None)
     return None if best is None else Spot(*best.center, best.name, best.role, tuple(best.box))
+
+
+_CELLS = re.compile(r"\b(?:numbers|excel|sheets)\b", re.I)  # a cell takes what is typed, and is no text field
+
+
+def into_the_box() -> Spot | None:
+    """The keyboard is in no text, and something is to be typed: click the box of the window in front that is there to be written in, when there
+    is just one (a chat, a note). None, and nothing was clicked, when there are several or none: then somebody has to look which is meant.
+    (Until 2026-12-31 Claude was asked each time, and the words came 2 to 30 s later: it nearly always took the only box there was.)"""
+    if _CELLS.search(" ".join(in_front())):
+        return None
+    try:
+        there = [e for e in D.snapshot(timeout_s=1.0).elements if e.visible and e.enabled and e.role in {"textbox", "combobox"} and e.box[2] >= 120 and e.box[3] >= 14
+                 and not _ADDRESS_FIELD.search(e.name or "")]
+        to_write = [e for e in there if e.role == "textbox" and not _SEARCH_FIELD.search(e.name or "")] or there  # (a page that has only a search is searched)
+        inner = [e for e in to_write if not any(o is not e and _inside(o.box, e.box) and tuple(o.box) != tuple(e.box) for o in to_write)]  # (a box within a box is one)
+        if len({tuple(e.box) for e in inner}) != 1:
+            return None
+        spot = Spot(*inner[0].center, inner[0].name, inner[0].role, tuple(inner[0].box))
+        clear_spot(spot)
+        _click(spot.name or "the text box").run(spot)
+        if not MAC.soon(lambda: MAC.in_text_field() is not False, 0.7):
+            return None
+        if MAC.holds():  # what stands there already stays, and the new words come after it
+            D.actuator.press_keys(["cmd", "down"])
+            MAC.keys_arrived()
+        return spot
+    except (LookupError, RuntimeError, OSError):  # (InTheWay too: something lies over it)
+        return None
+
+
+def ready_to_type(words: str, just_now: bool) -> bool:
+    """Is the keyboard in a text, or is it now? just_now: something was opened or clicked a moment ago, and the keyboard may still be on its way."""
+    if len(words) < 3 or MAC.in_text_field() is not False or _CELLS.search(" ".join(in_front())):  # ("w" is a key of a game; a cell takes what is typed)
+        return True
+    return bool(just_now and MAC.soon(lambda: MAC.in_text_field() is not False, 1.2)) or into_the_box() is not None or MAC.in_text_field() is not False
+
+
+_WHAT_YOU_WROTE = re.compile(r"(?:delete|remove|clear|erase|get rid of|take (?:out|away|back)) (?:all (?:of )?)?(?:(?:the )?(?:text|words?|things?|stuff|message|sentences?)|everything|whatever|what|that)(?: that| which)? "
+                             r"(?:you|i|we)(?:['’]ve| have| had)?(?: just| already)? (?:written|wrote|typed|write|type|dictated)(?: (?:here|there|so far|now|just now|in (?:the|that|this) (?:box|chat|field|text ?box)))*", re.I)
+
+
+def _take_out() -> Step:
+    """ "Delete what you have written": all of the field, when nothing else stands in it than what was typed for them."""
+    def run() -> None:
+        if not ready_to_type("...", False):
+            raise LookupError("the keyboard is in no text field, and there is not just one")
+        there, ours = _bare((MAC.holds() or "").split()), _bare(str(WROTE.get("all") or "").split())
+        if not there or WROTE["sent"] or time.monotonic() - WROTE["at"] > 1800 or (window := D.target()) is None or window.app != WROTE["app"] \
+                or len(there) > len(ours) or there[0] != ours[-len(there)] or sum(a != b for a, b in zip(there, ours[-len(there):])) > len(there) // 10:  # (an app may put a word right)
+            raise LookupError("more or something else stands there than what you typed last")
+        MAC.select_all()
+        D.actuator.press_keys(["backspace"])
+        WROTE["all"] = ""
+    return Step("delete what was typed", run, kind="keys", data=["backspace"])
 
 
 def _search_in(field: Spot, words: str) -> None:
@@ -8276,9 +8338,9 @@ def meant_for_me(text: str) -> bool:
 TYPED: dict[str, Any] = {"text": "", "at": 0.0, "app": ""}
 """The last text typed for you, while nothing else has happened since: the next sentence may go on
 from it."""
-WROTE: dict[str, Any] = {"text": "", "at": 0.0, "app": "", "sent": False}
+WROTE: dict[str, Any] = {"text": "", "at": 0.0, "app": "", "sent": False, "all": ""}
 """The last text typed for you, whatever has happened since: the "that" of "why did you type that?". (TYPED is empty after any
-other step, so Claude did not know what they meant and asked.)"""
+other step, so Claude did not know what they meant and asked.) all: with what was typed there before it and not sent."""
 _THEN = re.compile(r"\b(?:then|after that|afterwards)\b\W*$", re.I)
 _TRAILS = re.compile(r"\b(?:and|then|or|to|the|a|an|for|with|of|in|on|my|at|from|about|basically|is|are|was|were|that|"
                      r"which|who|want|like|because|so|if|but|also|i|we|(?<!are )(?<!to )(?<!for )(?<!with )(?<!see )(?<!love )(?<!thank )you|they|it's|by|as|into|than|will|can|have|"
@@ -8290,7 +8352,9 @@ _ABOUT_TEXT = re.compile(r"(?:(?:that(?:'s| is| was)|this is|it(?:'s| is)) (?:wr
 
 def wrote(text: str, sent: bool = False) -> None:
     window = D.target()
-    WROTE.update(text=text, at=time.monotonic(), app=window.app if window is not None else "", sent=sent)
+    app = window.app if window is not None else ""
+    before = WROTE.get("all", "") if not WROTE["sent"] and WROTE["app"] == app and time.monotonic() - WROTE["at"] < 600 else ""
+    WROTE.update(text=text, at=time.monotonic(), app=app, sent=sent, all=f"{before} {text}".strip()[-20000:])
 
 
 def typed(text: str) -> None:
@@ -8346,7 +8410,7 @@ def dictation(text: str, after: str | None = None) -> str | None:
 _TYPE_WORD = re.compile(r"^(?:(?:please|now|also|then|and|so|okay|ok|just|can you|could you)\b[\s,]*)*(?:type|write down|dictate|enter text|"
                         r"write(?=(?:(?: that)?\s*:|,| that,(?= (?:i|we|you|he|she|they|it|there)\b))\s*(?!(?:me |us )?(?:an?|some|another) )\S|"
                         r"\s+(?:hello|hi|hey|dear|good (?:morning|afternoon|evening))\b(?!-| (?:world|(?:\w+ )?(?:to|in|on)|(?:messages?|texts?|wishes|greetings?|e-?mails?|notes?|cards?|posts?|speech|(?:diary )?entry))\b)))\b"
-                        r"(?: (?:in(?! (?:the|my|your|this|that|a|an|\d+|one|two|three|four|five|love|progress|case|short|general|fact|order|time)\b)|out(?! of\b))\b)?(?: that\s*(?=[,:]))?[,.:;!]*(?:\s+|$)", re.I)
+                        r"(?: (?:in(?! (?:the|my|your|this|that|a|an|\d+|one|two|three|four|five|love|progress|case|short|general|fact|order|time)\b)|out(?! of\b))\b)?(?: that\s*(?=[,:])|(?<!write) " + _THAT_SAYS + r")?[,.:;!]*(?:\s+|$)", re.I)
 # "Type what I say", "type and send the things that I'm saying": you are about to dictate, and these are not the words to type
 # (2026-12-25, 11:46:20: "the things that I'm saying. The. The. The." stood in a chat, and was sent)
 _WHAT = r"(?:what(?:ever)?|everything|anything|every (?:single )?(?:word|thing|sentence)|all(?: of)?(?: the| my)?(?: things?| words?| stuff| sentences?)?|(?:the |my |these |those )?(?:things?|words?|stuff|text|sentences?))"
@@ -10908,6 +10972,19 @@ class Voice:
     FAINT = ("(Only one of two speech recognizers heard anything here, so perhaps nobody spoke to you: it may be a noise, or people talking in the room. "
              "If it does not clearly ask something of you, do nothing, look at nothing, and answer with a single dot, never with a question.)")
 
+    TALK = ("(Nothing here clearly asks for something, so perhaps it was not said to you: people talk, and videos run. When it is a request after all, an answer, more about what you "
+            "have just done, or a text for the chat or field in front, do that. Otherwise do nothing, look at nothing, and answer with a single dot, never with a question or a remark.)")
+    _TO_VIEWERS = re.compile(r"\W*(?:(?:hey|so|now|okay|ok|and|oh|wow|all right|alright)\b[\s,]*)*(?:(?:check|look at|watch) (?:this|that|these|it|all this|all of this)\b(?: out)?(?=\W|$)(?!\W*(?:page|video|file|mail|picture|image|tab|window|screen|for me|and tell)\b)|"
+                             r"check out (?:this|these|all|our|my)\b|how (?:cool|crazy|insane|amazing|awesome|cute|nice) (?:is|are|was)\b|(?:what's up|hey|hi|hello|welcome(?: back)?)(?: to\b| everyone| everybody| guys)|next up\b|let's (?:see|go|get into)\b|who the \w+\b|what an? (?!.*(?:\?|\b(?:is|are|means?|does|costs?)\W*$))\w+|(?:i'm |so )*sorry (?:about|for)\b)", re.I)
+
+    def _small_talk(self, clause: str) -> str:
+        """Talk that asks for nothing, though both recognizers heard it and no sound plays here: a note for Claude, which answered "Sorry?", "Fancy!" and "Type that?"
+        to people in the room and to a video on a phone (2026-12-31: 105 of 170 requests in two days led to nothing)."""
+        if self.live.standing is not None or self.live.taking is not None or self.live.expects_answer() or time.monotonic() - max(self.told_at, self.live.acted_at, LAST_KIND["at"]) < 20 \
+                or WAKE.match(clause.strip()) or self.live.dictates(clause) or greets(clause) or plan(clause):
+            return ""
+        return self.TALK if self._TO_VIEWERS.match(clause) or not (asks(clause) or meant_for_me(clause) or asks_within(clause)) else ""
+
     both = alone = 0  # sentences that both recognizers heard, and clear requests in a row that Apple's missed
 
     def _faint(self, clause: str, count: bool = True) -> str | None:
@@ -10966,11 +11043,11 @@ class Voice:
     def _hand_on(self, clause: str, part_of: str, first: bool) -> None:
         """One part of what you said, for Live."""
         if (aloud := self._over_sound(clause, part_of)) is not None and (faint := self._faint(clause)) is not None:
-            self.live.submit(clause, heard=True, part_of=part_of, first=first, aloud=aloud or faint)
+            self.live.submit(clause, heard=True, part_of=part_of, first=first, aloud=aloud or faint or self._small_talk(clause))
 
     def _think_ahead(self, clause: str, whole: str) -> None:
         if (aloud := self._over_sound(clause, whole, count=False)) is not None and (faint := self._faint(clause, count=False)) is not None:
-            self.live.think_ahead(clause, aloud or faint)
+            self.live.think_ahead(clause, aloud or faint or self._small_talk(clause))
 
     def _stop_said(self, text: str) -> bool:
         """"stop" works from the words so far, without waiting for the end of the sentence."""
@@ -11253,6 +11330,10 @@ class Live:
             if (bare in _FILLER or _HESITATES.fullmatch(text) or bare == "right" and not moves_in(bare)) and not answering:
                 self.printer.line(f"  \033[2m(heard only “{text}”)\033[0m")
                 return
+            if not answering and len(text.split()) <= 3 and self.standing is None and not self.busy() and yes_or_no(text) is not None and plan(text) is None \
+                    and time.monotonic() - max(self.acted_at, LAST_KIND["at"], LAST["at"]) > (600 if asks_you(LAST["reply"]) else 60):
+                self.printer.line(f"  \033[2m(heard “{text}”, but nothing was asked)\033[0m")  # (said to somebody else: it went to Claude, which said "Okay" after up to 8 s)
+                return
             if not (not answering and self.dictates(text)) and not meant_for_me(text) \
                     and (joined := self.follows_on(text)) is not None:
                 if not joined:  # "close" … "the tab": already done
@@ -11527,7 +11608,13 @@ class Live:
             BRIDGE.step_aside()
         with INPUT_LOCK:
             before_input(_type(""))
-        if _until(lambda: MAC.in_text_field() is not False, 1.2) is None:
+            began, box = time.monotonic(), None
+            if MAC.in_text_field() is False and not (began - max(LAST_KIND["at"], self.acted_at) < 3 and MAC.soon(lambda: MAC.in_text_field() is not False, 1.2)):
+                box = into_the_box()
+        if box is not None:
+            seconds = time.time() - job.since
+            self.printer.line(Said(f"  \033[2m{seconds:5.2f}s\033[0m  ⚡ click {box.name[:40] or 'the text box'!r}", kind="step", who="instant", at=round(seconds, 2), text=f"click {box.name[:40] or 'the text box'!r}"))
+        elif _until(lambda: MAC.in_text_field() is not False, max(0.0, began + 1.2 - time.monotonic())) is None:
             said = whole()
             ask = getattr(self.handle, "ask", None)
             if stopped_since(job.since) or not job.text:
@@ -12013,6 +12100,8 @@ def run_fast(steps: list[Step], out=print) -> str | None:
                 BRIDGE.step_aside()
             with INPUT_LOCK if step.kind != "note" else contextlib.nullcontext():
                 before_input(step)
+                if step.kind == "type" and not ready_to_type(str(step.data[0]), bool(i) or time.monotonic() - LAST_KIND["at"] < 3) and front_browser():
+                    raise LookupError("nothing was typed: the keyboard is in no text field. Click the right one first")  # (letters are commands on many a page)
                 if step.kind == "type" and time.monotonic() - LAST_KIND["at"] < 15:
                     _type_over_number(step, [LAST_KIND["kind"]])
                 was_set, was = MAC.SET.get("at"), in_front() if step.kind == "click" else None

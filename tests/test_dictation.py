@@ -392,5 +392,21 @@ for n in range(60):
     if sd._bare(Screen.text.split()) != sd._bare(" ".join(told_all).split()) or done or Screen.sent or not v.live.taking: wrong.append((told_all, state(v)))
 check("60 random dictations: typed, nothing sent, nothing done", not wrong, wrong[:2])
 
+# ---- the keyboard is in no text (2026-12-31: Claude was asked each time, and the words came 2 to 30 s later)
+place, clicks = {"in": False}, []
+def field(name, y): return types.SimpleNamespace(name=name, role="textbox", box=(100, y, 600, 40), center=(400, y + 20), visible=True, enabled=True)
+def click(name):
+    def run(spot=None): clicks.append(name); place["in"] = True
+    return types.SimpleNamespace(run=run)
+keep = sd.MAC.in_text_field, getattr(sd.MAC, "holds"), sd._click, sd.clear_spot
+sd.MAC.in_text_field, sd.MAC.holds, sd._click, sd.clear_spot = lambda: place["in"], lambda: Screen.text, click, lambda spot: None
+def elsewhere(*fields, **more): clicks.clear(); place["in"] = False; sd.D.snapshot = lambda *a, **k: types.SimpleNamespace(elements=list(fields)); return fresh(**more)
+v = elsewhere(field("Prompt", 700)); say(v, "Type hello Sam I went to the lake"); check("one box in the window: it is clicked, and the words are typed", clicks == ["Prompt"] and Screen.text == "hello Sam I went to the lake" and done == [], (clicks, Screen.text, done))
+check("... and the log says so", any("click 'Prompt'" in line for line in v.printer.lines), v.printer.lines)
+v = elsewhere(field("Prompt", 700)); say(v, "Type that everything is ready for the trip"); check("... without the “that”", Screen.text == "everything is ready for the trip" and done == [], (Screen.text, done))
+v = elsewhere(field("Subject", 200), field("Message body", 300)); say(v, "Type hello Sam I went to the lake"); check("two boxes: Claude finds the right one", clicks == [] and Screen.text == "" and len(done) == 1 and "hello Sam" in done[0], (clicks, Screen.text, done))
+v = elsewhere(field("Prompt", 700)); place["in"] = True; say(v, "Type hello Sam I went to the lake"); check("the keyboard is there already: no click", clicks == [] and Screen.text == "hello Sam I went to the lake", (clicks, Screen.text))
+sd.MAC.in_text_field, sd.MAC.holds, sd._click, sd.clear_spot = keep
+
 print(f"{ok} right, {fail} wrong")
 sys.stdout.flush(); os._exit(1 if fail else 0)

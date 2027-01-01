@@ -71,7 +71,17 @@ def tests() -> None:
     bb.D._reader = reader
     read = bb.D._read(target)
     check("blackbird reads it", len(read.elements) > 100, f"{len(read.elements)} things, {read.note or 'no note'}")
-    least = lambda: min(left(lambda: bb.D._read(target), 30) for _ in range(3))  # (the window's own side works in between, more or less of it)
+
+    def least() -> float:
+        """The smallest of three (the window's own side works in between, more or less of it). Below zero macOS took memory back meanwhile, which says
+        nothing about a reading: measured again (with all tests at once it was "-34.7 before", 2026-12-31)."""
+        got: list[float] = []
+        for _ in range(9):
+            if (each := left(lambda: bb.D._read(target), 30)) > 0:
+                got.append(each)
+            if len(got) == 3:
+                break
+        return min(got, default=0.0)
     each = least()
     keep, bb.swept = bb.swept, __import__("contextlib").nullcontext
     before = least()

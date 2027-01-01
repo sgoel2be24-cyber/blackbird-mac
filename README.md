@@ -211,7 +211,7 @@ Things worth knowing when you talk:
   must go as before, and your requests of the last two weeks must still be understood as before. Then one line says what is better, with
   **Install** and **Not now**. What is installed has **Take back**, and stays when a new version comes. It takes 5 to 15 minutes. With "Repair
   itself while I'm away" in Settings (off at first) it does this once a day by itself, plugged in and only while nobody uses the Mac.
-- **Dictate:** say "type …", then keep talking. The next sentences are typed too, until you give a
+- **Dictate:** say "type …", then keep talking. It clicks the text box itself when the window has just one. The next sentences are typed too, until you give a
   command, ask something, or pause for 20 seconds.
 - **Dictate whole sentences:** say "type what I say". Every sentence after that is typed, questions too, except
   a command it knows ("open Safari"). Nothing is sent until you say "send it". Say "stop typing" or "okay, that's enough" when
@@ -238,7 +238,7 @@ Things worth knowing when you talk:
 
 ```bash
 PY=~/.local/share/uv/tools/localdive/bin/python
-for t in watcher screen_rule talkkey speed minds mac in_the_way blender hands moves ears window bar steps pen dictation everyday context leak quiet phrases sooner repair; do $PY tests/test_$t.py & done; wait
+for t in watcher screen_rule talkkey speed minds mac in_the_way blender hands moves ears window bar steps pen dictation everyday context leak quiet phrases sooner repair box; do $PY tests/test_$t.py & done; wait
 ```
 
 `test_hands.py` opens a small Blender window of its own for about 10 seconds and builds in it with simulated keys;
