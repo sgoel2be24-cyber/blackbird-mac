@@ -29,7 +29,9 @@ OpenAI's Skydive (December 2026), and runs on Apple silicon Macs.
   to do goes to it as text. Tapping fn twice works in any app: once to talk, again to stop, or hold
   the second tap while you talk.
 - **🗣 Step by step:** you can talk in whole paragraphs. Each part starts about a second after you have said
-  it, while you are still talking, and what you dictate appears as you speak.
+  it, while you are still talking, and what you dictate appears as you speak. Scrolling, changing tabs or desktops and
+  going to an app that is open start as you pause, about 0.3 seconds after your voice, and are taken back if you go on
+  and mean something else.
 - **🖍 A pen of its own:** it can write, circle and point at things on top of the screen ("put a label above
   his head", "show me some ideas on the screen", "clear it"), and draws whole diagrams into Excalidraw.
 - **🪟 Out of the way:** Blackbird.app sits in the menu bar. While you talk and it works, a small animation
@@ -50,6 +52,7 @@ OpenAI's Skydive (December 2026), and runs on Apple silicon Macs.
 | `blackbird-mac.py` | Desktops, windows, tabs, menus, system controls, dragging and drawing with the mouse |
 | `blackbird-page.py` | What a web page holds beyond its visible part: fields, buttons and links further down, and how they are reached |
 | `blackbird-board.py` | Chess by voice: finds the board and its pieces in the picture and plays the move you say |
+| `blackbird-ahead.py` | Does what can be taken back (scrolling, tabs, desktops, apps that are open) while you pause, and takes it back if you meant something else |
 | `blackbird-hands.py` | Builds in Blender by hand: turns each step Opus writes into key presses and clicks, and checks that it worked |
 | `blackbird-blender.py` | Runs inside Blender: tells the hands where things are and whether a step worked; also does the ready movements |
 | `blackbird-window.py` | The Python side of the window: events as lines of JSON, saved commands, history, building Blackbird.app |
@@ -242,7 +245,7 @@ Things worth knowing when you talk:
 
 ```bash
 PY=~/.local/share/uv/tools/localdive/bin/python
-for t in watcher screen_rule talkkey speed minds mac in_the_way blender hands moves ears window bar steps pen dictation everyday context leak quiet phrases sooner repair box dates board page; do $PY tests/test_$t.py & done; wait
+for t in watcher screen_rule talkkey speed minds mac in_the_way blender hands moves ears window bar steps pen dictation everyday context leak quiet phrases sooner repair box dates board page ahead; do $PY tests/test_$t.py & done; wait
 ```
 
 `test_hands.py` opens a small Blender window of its own for about 10 seconds and builds in it with simulated keys;

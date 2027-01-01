@@ -1329,6 +1329,8 @@ def find_spot(description: str, wait: float | None = None, changed: bool = False
         return _spot_for_id(int(m.group(1)))
     if m := re.fullmatch(r"(?:click )?(?:at )?\(?(\d+)\s*,\s*(\d+)\)?", description):
         return _from_picture(int(m.group(1)), int(m.group(2)))
+    if not changed and (spot := AHEAD.spot(description)) is not None:
+        return spot
     end = time.monotonic() + (wait if wait is not None else 2.5 if MCP_MODE else 1.0)
     home, tried, untold, read, far = D.target(), False, 0, False, False
     shown = MCP_MODE and wait is None and not changed and as_shown(home)
@@ -2065,16 +2067,22 @@ def _hover(target: str) -> Step:
 
 def _press_exact(*names: str, only_look: bool = False) -> bool:
     """Press the button with exactly one of these names, if the window in front has it."""
-    found = {}
-    for e in D.snapshot().elements:
-        if e.visible and e.enabled and e.role in CONTROL_ROLES and e.name:
-            found.setdefault(" ".join(plain_words(re.sub(r"\(.*", "", e.name))).strip(), e)
-    for name in names:
-        if (e := found.get(" ".join(plain_words(name)))) is not None:
-            if not only_look:
-                D.actuator.click(*e.center)
-            return True
-    return False
+    def called(elements):
+        found = {}
+        for e in elements:
+            if e.visible and e.enabled and e.role in CONTROL_ROLES and e.name:
+                found.setdefault(" ".join(plain_words(re.sub(r"\(.*", "", e.name))).strip(), e)
+        return next((e for name in names if (e := found.get(" ".join(plain_words(name)))) is not None), None)
+
+    ready = None if only_look else AHEAD.elements()  # read while you paused
+    e = called(ready) if ready else None
+    if e is None or not AHEAD.there(e):
+        e = called(D.snapshot().elements)
+    if e is None:
+        return False
+    if not only_look:
+        D.actuator.click(*e.center)
+    return True
 
 
 def _send_it() -> None:
@@ -2182,6 +2190,20 @@ def _load_page():
 
 
 PAGE = _load_page()
+
+
+def _load_ahead():
+    """blackbird-ahead.py: what is done before it is sure that you have finished speaking."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("blackbird_ahead", Path(__file__).resolve().with_name("blackbird-ahead.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.S = globals()
+    return module.AHEAD
+
+
+AHEAD = _load_ahead()
 LAST: dict[str, Any] = {"pen": False, "reply": "", "at": 0.0}  # what the last request did: a drawing on the screen? an answer?
 
 
@@ -4047,12 +4069,29 @@ _BREAKS = rf"(?:two|2|an?|one) (?:(?:line ?breaks?|(?:empty|blank) lines?)(?: be
 _STAGE_DIRECTION = re.compile(rf"^\s*(?:(?:(?:first|with) )?{_BREAKS}:|[(\[](?:{_BREAKS}|(?:two|2|an?|one) (?:line ?breaks?|(?:empty|blank) lines?))[)\]])[ \t]*\n+", re.I)
 
 
+def wait_for_page(seconds: float) -> None:
+    """Claude's "wait 3" right after an address was opened means: until the page is there. So it ends when the page shows something and two looks find
+    the same. (2027-01-01, a page to draw on: 2 s and then 3 s by the clock, and it had been ready after 1.6.)"""
+    if time.monotonic() - OPENED[0] > 12 or not front_browser():
+        pause(seconds)
+        return
+    last, left = None, seconds
+    while left > 0:
+        pause(nap := min(0.25, left))
+        began = time.monotonic()
+        D.snapshot()
+        now = (page_title((D.target() or D).title), getattr(D.seen, "on_page", 0))
+        if now == last and now[1] >= 3 and not still_loading(now[0]):
+            return
+        last, left = now, left - nap - (time.monotonic() - began)
+
+
 def act_steps(text: str) -> list[Step] | None:
     """The fast-path grammar plus what only Haiku needs: wait, click at x,y."""
     c = text.strip()
     if m := re.fullmatch(r"(?:wait|sleep|pause for) (\d+(?:\.\d+)?)(?: ?s| sec(?:ond)?s?)?", c, re.I):
         seconds = min(10.0, float(m.group(1)))
-        return [Step(f"wait {seconds:g}s", lambda: pause(seconds), kind="wait")]
+        return [Step(f"wait {seconds:g}s", lambda: wait_for_page(seconds), kind="wait")]
     if m := re.match(r"pen\s+(?=(?:write|list|tick|untick|circle|arrow|line|box|square|clock|ring|ticks|hand|stroke|change|erase|remove|delete|clear)\b)", c, re.I):
         return [_pen(c[m.end():])]
     if re.match(r"sketch\s+(?:new|write|circle|arrow|line|box|square|clock|ring|ticks|hand|stroke|change|erase|remove|delete|clear)\b", c, re.I):
@@ -6725,6 +6764,7 @@ class Haiku:
                 self._no_spare()
             if not warmup:
                 self.trace = trace
+                answer_times(trace)
                 did = " → ".join(trace["steps"]) or trace["reply"] or "nothing"
                 if trace.get("left"):
                     did = did[:120] + " (not finished: the person went to another app)"
@@ -6744,6 +6784,7 @@ class Haiku:
         begun_at = time.time()
         t0 = time.monotonic()
         if not self.warming:
+            trace["idle"] = t0 - max(self.last_asked, self.last_primed)
             self.last_asked = t0
         if early is None:
             self._settle()
@@ -6752,6 +6793,7 @@ class Haiku:
             text = early["message"]
             trace["head_start"] = t0 - early["t0"]
             out(f"  \033[2m           👁 sent with the screen {trace['head_start']:.1f} s ago, as you finished speaking\033[0m")
+        trace["sent"] = len(text)
         heard = early["t0"] if early else time.monotonic()  # the last sign of life
         waiting, tries, over_at = True, 0, 0.0  # waiting: for an answer to start
         rival: tuple[subprocess.Popen, queue.Queue] | None = None  # another session that was asked the same
@@ -6966,6 +7008,7 @@ class Haiku:
                         started[block.get("id", "")] = t
                         trace["tools"] += 1
                         trace["steps"].append(f"{name} {shown}")
+                        trace.setdefault("written", t)
                         trace["last_steps"] = args.get("steps") if name == "act" else None
                         if trace["first_action"] is None:
                             trace["first_action"] = t
@@ -10322,6 +10365,16 @@ def believable(text: str, sure: float, apple: str, seconds: float, move: float =
     return sure > -0.6 if apple else sure > -0.45 and seconds >= 0.15
 
 
+def plain_command(text: str, sure: float, seconds: float) -> bool:
+    """A reading that is not sure, but is a whole command that does no harm ("open Notes" at -0.51, and Apple had no words yet: until 2027-01-01 it was
+    dropped like a noise, one command in twenty, three of 28 with noise around)."""
+    if sure < -0.8 or seconds < 0.35:
+        return False
+    steps = plan(fix_heard(text)) or []
+    return len(steps) == 1 and (steps[0].kind in ("open", "scroll", "tab", "desktop") or steps[0].kind == "keys" and steps[0].data in (
+        ["cmd", "c"], ["cmd", "v"], ["cmd", "="], ["cmd", "-"], ["cmd", "0"]))
+
+
 class WhisperEars(AppleEars):
     """Cohere Transcribe 2 Nano or OpenAI's Whisper for what you said, Apple's recognizer for the words you see while you say it.
     "Whisper" below, and all over this file, is whichever of the two reads (self.by).
@@ -10345,6 +10398,7 @@ class WhisperEars(AppleEars):
     AGAIN = 0.5  # while you talk on: the next reading so long after the last
     LONG = 7.0   # from here on, the sound of what is done is dropped at a breath
     BEFORE = 0.3  # sound before the voice was noticed
+    DOUBT = 0.9   # so long after your voice Apple's words are waited for, when the reading is not sure and there are none
     by = "whisper"  # which of the two reads; blackbird-listen says so when it is ready
 
     def __init__(self, on_event, pause_for=None, expect=None, more=None) -> None:
@@ -10377,6 +10431,7 @@ class WhisperEars(AppleEars):
         self.answered_at = 0.0
         self.stray_at = 0.0     # Apple heard words where the detector heard no voice
         self.stray = False
+        self.doubt: dict[str, Any] | None = None  # a reading that is not sure, while Apple has no words yet
         self.finished = threading.Event()
 
     def sound_now(self) -> float:
@@ -10419,7 +10474,7 @@ class WhisperEars(AppleEars):
             else:
                 if self.breaths and "on" not in self.breaths[-1]:
                     self.breaths[-1]["on"] = at
-                self.words, self.forced, self.stray = None, False, False
+                self.words, self.forced, self.stray, self.doubt = None, False, False, None
                 self.asked_whole = False  # (a reading under way still tells what you said before the breath)
                 self.on_event("resumed", None)
         else:
@@ -10439,6 +10494,7 @@ class WhisperEars(AppleEars):
         self.spoke = at if voice is None else voice  # where the voice itself was noticed
         self.began, self.words, self.asked, self.asked_at = at, None, 0, time.monotonic()
         self.forced = self.hurry = self.stray = False
+        self.doubt = None
         self.breaths, self.answered_at = [], time.monotonic()
         self.stray_at, self.text, self.last, self.active = 0.0, "", time.monotonic(), True
         self.on_event("start", 0.0)
@@ -10490,7 +10546,10 @@ class WhisperEars(AppleEars):
         if self.stray and not set(_bare(text.split())) & set(_bare(self.text.split())):
             text = ""  # no voice, and the two do not agree: nothing was said
         elif not believable(text, sure, self.text, voice, -2.5 if self.by == "cohere" else -1.2):  # (Cohere's writes nothing at all for a noise; an "Up." at -1.45 was lost)
-            text = self.text
+            if self.by == "cohere" and not self.text and believable(text, 0.0, "", voice) and not plain_command(text, sure, voice):
+                self.doubt = event  # Apple's words come up to half a second later: they decide (_tick)
+                return
+            text = self.text or (text if self.by == "cohere" and plain_command(text, sure, voice) else "")
         self.read = text
         text, self.compared = how_much(meant_write(likelier(text, self.text, sure), text)), self.text
         self.words, self.sure = text, sure
@@ -10583,6 +10642,15 @@ class WhisperEars(AppleEars):
                 self._read_on(now)
             return
         silent = now - self.ended_at
+        if self.doubt is not None:
+            event = self.doubt
+            if self.text:
+                self.doubt, self.asked, self.asked_whole = None, event["id"], True
+                self._answer(event)
+            elif silent > self.DOUBT:
+                self._over()
+                self.on_event("nothing", None)
+            return
         if self.words is not None:
             if self.text != self.compared and self.pause >= 0.8:  # Apple's words came after Whisper's
                 self.compared = self.text
@@ -10611,6 +10679,7 @@ class WhisperEars(AppleEars):
         self._forget()
         self.began, self.words, self.asked, self.text, self.active = None, None, 0, "", False
         self.forced = self.hurry = self.stray = False
+        self.doubt = None
         self.stray_at = 0.0
         self.finished.set()
 
@@ -11174,6 +11243,7 @@ class Voice:
         elif kind == "resumed":  # you went on after a pause: a head start on half a sentence is no use
             self.live.went_on("")
         elif kind == "nothing":  # a cough, a door: whatever waits for the rest of a sentence still waits
+            AHEAD.forget()
             self.printer.clear()
             self.current = self.last_heard = ""
             if self.listening:
@@ -11472,6 +11542,7 @@ class Live:
 
     def __init__(self, handle, haiku: "Minds", printer: Printer) -> None:
         self.handle, self.haiku, self.printer = handle, haiku, printer
+        NOTE[0] = getattr(printer, "only_log", None)
         self.voice: Voice | None = None
         self.waiting: deque[tuple[Any, str, bool]] = deque()  # (what you said, or what is typed along; a note for Haiku; may be dictation)
         self.compose = getattr(handle, "compose", None)  # builds the message for a head start
@@ -12024,10 +12095,15 @@ class Live:
             text = fix_heard(clauses[0] if len(clauses) == 1 else text)
             bare = bare_command(text)
             if fixed_request(text) or CORRECTION.match(text) or _HUSH.fullmatch(bare) or bare.lower() in _FILLER \
-                    or greets(text) or self.dictates(text) or (not meant_for_me(text) and self.follows_on(text) is not None) \
-                    or split_plan(text)[0]:
+                    or greets(text) or self.dictates(text) or (not meant_for_me(text) and self.follows_on(text) is not None):
                 return
             voice = self.voice
+            steps, _, rest = split_plan(text)
+            if steps:
+                ears = getattr(voice, "ears", None)
+                if isinstance(ears, WhisperEars) and not aloud and not self.expects_answer() and self.taking is None:
+                    AHEAD.begin(steps, rest, lambda: self.ahead is token and not self.busy(), ears.pause, lambda: time.monotonic() - ears.ended_at, printer_note)
+                return
             if voice is not None and isinstance(voice.ears, WhisperEars):
                 self.heard_twice = (text, voice.current)
             other = self.other_hearing(text) + aloud
@@ -12071,6 +12147,7 @@ class Live:
             self.stops += 1
             self.waiting.clear()
             running = self.current
+        AHEAD.settle([], printer_note)  # ("Scroll down. No, stop.")
         if self.voice is not None:
             self.voice.hush()
         if running is None:
@@ -12360,9 +12437,30 @@ LAST_KIND: dict[str, Any] = {"kind": "", "at": 0.0}  # the last step done at onc
 _SEND_NAMED = re.compile(r"(?:the )?send(?: button| icon| arrow| symbol)?", re.I)
 
 
+def printer_note(line: str) -> None:
+    """For the log alone."""
+    if NOTE[0] is not None:
+        NOTE[0](f"\033[2m{line}\033[0m")
+
+
+NOTE: list[Any] = [None]  # the printer's only_log, once there is one
+
+
+def answer_times(trace: dict[str, Any]) -> None:
+    """Where the time of an answer went, in one line of the log: numbers only, no words."""
+    told = [f"{name} {trace[key]:.{places}f}" for name, key, places in (
+        ("head start", "head_start", 1), ("first sign", "reply_start", 2), ("thought", "thinking_s", 2), ("first step", "first_action", 2), ("written", "written", 2),
+        ("over", "seconds", 1)) if isinstance(trace.get(key), (int, float))]
+    told += [f"sent {trace['sent']}"] if trace.get("sent") else []
+    told += [f"idle {trace['idle'] / 60:.0f} min"] if (trace.get("idle") or 0) > 60 else []
+    if told:
+        printer_note("           ⏱ " + " · ".join(told))
+
+
 def run_fast(steps: list[Step], out=print) -> str | None:
     """Run fast steps; return an error message if one failed, STOPPED if you said stop, BLOCKED if macOS does not allow it."""
     t0, started = time.monotonic(), time.time()
+    AHEAD.settle(steps, printer_note)
     run = Run()
     run.new_tab = bool(LAST_KIND.get("new_tab")) and time.monotonic() - LAST_KIND["at"] < 3  # "open another tab", said just before: its title may not show yet
     for i, step in enumerate(steps):
@@ -12372,6 +12470,17 @@ def run_fast(steps: list[Step], out=print) -> str | None:
         if stopped_since(started):
             return STOPPED
         try:
+            if i == 0 and AHEAD.take(step):  # it was done as you paused
+                if step.opens_app and len(steps) > 1 and (why := come_up(step.opens_app)):
+                    raise RuntimeError(LOCKED if screen_locked() else why)
+                MAC.SET.clear()
+                LAST_KIND.update(kind=step.kind, at=time.monotonic(), was=None, new_tab=False)
+                if step.kind == "tab":
+                    TABBED["at"] = time.monotonic()
+                TYPED["text"] = ""
+                at = time.monotonic() - t0
+                out(Said(f"  \033[2m{at:5.2f}s\033[0m  ⚡ {step.label}", kind="step", who="instant", at=round(at, 2), text=step.label))
+                continue
             if BRIDGE is not None and step.kind not in ("watch", "note"):
                 BRIDGE.step_aside()
             with INPUT_LOCK if step.kind != "note" else contextlib.nullcontext():
@@ -12548,6 +12657,7 @@ def main() -> None:
         ANSWER.clear()
         began = time.time()
         steps, done, rest = split_plan(request) if fast else ([], [], [request])
+        AHEAD.settle(steps, printer_note)
         ask = request
         if rest and not DRY and not may_control() and (names_blender(request) or wants_drawing(" then ".join(rest), *in_front())):
             return blocked(out)  # (before Blender opens for nothing)
