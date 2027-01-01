@@ -48,6 +48,8 @@ OpenAI's Skydive (December 2026), and runs on Apple silicon Macs.
 |---|---|
 | `blackbird.py` | Everything in Python: the command parser, desktop control, the Sonnet, Haiku and Opus sessions, the MCP server, voice, tests |
 | `blackbird-mac.py` | Desktops, windows, tabs, menus, system controls, dragging and drawing with the mouse |
+| `blackbird-page.py` | What a web page holds beyond its visible part: fields, buttons and links further down, and how they are reached |
+| `blackbird-board.py` | Chess by voice: finds the board and its pieces in the picture and plays the move you say |
 | `blackbird-hands.py` | Builds in Blender by hand: turns each step Opus writes into key presses and clicks, and checks that it worked |
 | `blackbird-blender.py` | Runs inside Blender: tells the hands where things are and whether a step worked; also does the ready movements |
 | `blackbird-window.py` | The Python side of the window: events as lines of JSON, saved commands, history, building Blackbird.app |
@@ -211,7 +213,7 @@ Things worth knowing when you talk:
   must go as before, and your requests of the last two weeks must still be understood as before. Then one line says what is better, with
   **Install** and **Not now**. What is installed has **Take back**, and stays when a new version comes. It takes 5 to 15 minutes. With "Repair
   itself while I'm away" in Settings (off at first) it does this once a day by itself, plugged in and only while nobody uses the Mac.
-- **Dictate:** say "type …", then keep talking. It clicks the text box itself when the window has just one. While a text for Claude or ChatGPT is still unsent, what you say next is added to it, also "make it …" and questions. In web forms it fills date and time fields part by part and checks them, and takes entries from drop-down lists directly. The next sentences are typed too, until you give a
+- **Dictate:** say "type …", then keep talking. It clicks the text box itself when the window has just one. While a text for Claude or ChatGPT is still unsent, what you say next is added to it, also "make it …" and questions. In web forms it fills date and time fields part by part and checks them, and takes entries from drop-down lists directly. Fields further down the page are filled without scrolling first. The next sentences are typed too, until you give a
   command, ask something, or pause for 20 seconds.
 - **Dictate whole sentences:** say "type what I say". Every sentence after that is typed, questions too, except
   a command it knows ("open Safari"). Nothing is sent until you say "send it". Say "stop typing" or "okay, that's enough" when
@@ -226,6 +228,8 @@ Things worth knowing when you talk:
 - **Names:** put the ones it should know in `words.txt`, one per line. Names on the screen are known
   by themselves.
 - **A video playing out loud** can still get mixed in with what you say. Pausing it, or headphones, helps most.
+- **Further down a page:** "scroll to the reviews", or click a link or button by its name although it is not in view.
+- **Chess:** with a board from lichess or chess.com in front, say the move: "knight to f6", "queen takes the knight", "e2 to e4".
 - **Follow up:** "scroll down" … "a little more" … "again".
 - **"stop"** ends what is running, and **"shut up"** only stops the talking.
 - blackbird speaks questions, answers and problems. It doesn't read out "Opened a new tab".
@@ -238,7 +242,7 @@ Things worth knowing when you talk:
 
 ```bash
 PY=~/.local/share/uv/tools/localdive/bin/python
-for t in watcher screen_rule talkkey speed minds mac in_the_way blender hands moves ears window bar steps pen dictation everyday context leak quiet phrases sooner repair box dates; do $PY tests/test_$t.py & done; wait
+for t in watcher screen_rule talkkey speed minds mac in_the_way blender hands moves ears window bar steps pen dictation everyday context leak quiet phrases sooner repair box dates board page; do $PY tests/test_$t.py & done; wait
 ```
 
 `test_hands.py` opens a small Blender window of its own for about 10 seconds and builds in it with simulated keys;

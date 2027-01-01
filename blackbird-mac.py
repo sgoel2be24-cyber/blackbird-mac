@@ -579,6 +579,11 @@ def date_at_keyboard():
 def date_field(name: str, box: tuple | None = None):
     """The date field of this name (or "#12", or at this place) in the window in front, or None."""
     if m := re.fullmatch(r"#(\d+)", name.strip()):
+        if (key := S["known_keys"]().get(int(m[1]))) is not None:  # (wherever the page has moved to since)
+            if key[0] not in DATE_FIELDS:
+                return None
+            if (field := S["PAGE"].again(key)) is not None:
+                return field.node
         name, box = S["known_look"]().get(int(m[1]), ("", "", None))[1:]
         if box is None:
             return None
@@ -625,9 +630,13 @@ def fill_date(field, text: str, name: str = "") -> None:
 
 def set_field(name: str, value: str) -> None:
     """ 'set "Start date" to 2027-05-14', 'set "Scale" to 120': a date, a time or a number."""
-    if (field := date_field(name)) is not None:
+    if (field := date_field(name)) is None and not name.startswith("#") and number_field(name, True) is None and S["further_on"](name) is not None:
+        field = date_field(name)  # (it was further down the page)
+    if field is not None:
         return fill_date(field, value, name if not name.startswith("#") else "")
     if m := re.fullmatch(r"#(\d+)", name.strip()):
+        if len(S["known_keys"]().get(int(m[1]), ())) > 4:
+            S["find_spot"](name)  # (into view)
         name = S["known_look"]().get(int(m[1]), ("", ""))[1]
     if not re.fullmatch(_NUMBER_SET, value, re.I):
         raise LookupError(f"{name!r} is no field for a date or a time here: click it, then type")

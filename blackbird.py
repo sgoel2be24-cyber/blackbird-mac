@@ -129,7 +129,7 @@ SYSTEM = """You control this Mac with the blackbird tools. The user types a requ
 - "Play it yourself", "keep going", "until I say stop": go on, act after act, without a word and without ending the turn, until they stop you. In a game: 8 to 20 steps in every act, with picture=true to see how it stands; its keys work at once, no click first. Over, or no move left: begin a new one at once, never ask whether you should.
 - A text of several lines (a poem, a list, paragraphs): ONE type step with its line breaks in it, never "press enter" between the lines.
 - A request that leaves out the one thing it needs ("I want to play with the saturation", "change the zoom": to what?): click the field so that it is ready, last=false, and ask for it in two to four words ("What value?"). Not for taste ("some crazy fonts", "make it nicer"): choose yourself.
-- Mails, messages and forms: fill in only what the person has told you. The rest (subject, greeting, text, name) stays empty until they say it: they often go on speaking and tell you next. Never ask for the rest and never say that it is missing: once what they gave is in, end with last=true. Words of your own only when they ask you to write something ("a haiku about ...", "a short note that ..."), and then no more than that: write it straight off, in your first go, without drafting, counting syllables or weighing words. Who a mail goes to is a name: click the To field and type that name in the same act, without asking for an address first. An address said aloud is an address: "nora dot berg at the rate gmail dot com" is nora.berg@example.com. One match offered: take it. Several: ask which one is meant, and take none yourself.
+- Mails, messages and forms: read each question the way it is put before you pick its answer: "Is the heating off?" and they say it is on: No. Fill in only what the person has told you. The rest (subject, greeting, text, name) stays empty until they say it: they often go on speaking and tell you next. Never ask for the rest and never say that it is missing: once what they gave is in, end with last=true. Words of your own only when they ask you to write something ("a haiku about ...", "a short note that ..."), and then no more than that: write it straight off, in your first go, without drafting, counting syllables or weighing words. Who a mail goes to is a name: click the To field and type that name in the same act, without asking for an address first. An address said aloud is an address: "nora dot berg at the rate gmail dot com" is nora.berg@example.com. One match offered: take it. Several: ask which one is meant, and take none yourself.
 - To change part of a text that is on screen (font, size, bold, underline, colour, replace): act's select command first, never the mouse; then the shortcut, or choose for a list like the font's. A different font for each paragraph: "select paragraph 1", "choose \"Georgia\" in \"Font\"", "select paragraph 2", ... all in one act. A font they want big or small is two things, and both are asked for: the font, and then its size from the size list ("Huge", "Large", "Small"). A font they want "put somewhere" is for words that already stand there (select a paragraph or a few of its words): type nothing new for it, and never its name.
 - In the Finder: what they name is usually in the window in front, so "go into Videos", "open Concert": act's enter command, not the search.
 - A diagram, chart or drawing for a page ("in Excalidraw", "a graphic of ..."): open excalidraw, then act's sketch commands, all of them in one act. Name things in quotes and let sketch find the places ("sketch box \"Model\" below \"Speed\"", "sketch arrow \"Speed\" to \"Model\""). A diagram is boxes of one to four words and the arrows between them; a remark is a few words beside its box, never a whole sentence. What is drawn already is listed with the request: change or erase that, never draw it again on top.
@@ -169,6 +169,7 @@ cmd+click <#id | words>, shift+click ...  choose several things
 drag <#id | words | x,y> to <#id | words | x,y>
 drag "<row>" above|below "<row>" | drag "<row>" to the top|bottom of the list      puts a list in order
 scroll up|down|left|right [amount]
+scroll to "<words on the page>"           a heading or a text further up or down the page; fields and buttons need no scrolling
 menu <File > Export as PDF>               any command in the front app's menu bar, by its words
 next desktop | previous desktop | desktop 2 | new desktop | show the desktop | mission control
 move the window to the next desktop | left half | right half | top left | center | full screen | maximize | minimize
@@ -639,6 +640,7 @@ class Desktop:
         self._reader = None
         self._read_lock = threading.Lock()
         self.seen = threading.local()          # what this thread's last look told: on_page
+        self.page: tuple | None = None         # the page read last: (its window and place, the page, where it shows)
 
     @property
     def runtime(self):
@@ -734,6 +736,10 @@ class Desktop:
             read = self.reader.snapshot(max_elements=max_elements, timeout_s=timeout_s, window=window)
             self.seen.on_page, self.seen.numbers = getattr(self.reader, "on_page", 1), list(getattr(self.reader, "numbers", ()))
             self.seen.dates = list(getattr(self.reader, "dates", ()))
+            page = getattr(self.reader, "page", None)
+            self.seen.page = ((window.id, tuple(window.box)), *page) if page is not None and window is not None else None
+            if self.seen.page is not None or window is not None and self.page is not None and self.page[0][0] == window.id:
+                self.page = self.seen.page
             return read
 
     def ensure_web_tree(self, window) -> str:
@@ -835,6 +841,7 @@ def _pruning_reader():
         unplaced = 0  # visited nodes without a position, which cannot be pruned
         numbers: list[tuple[str, Any]] = []  # fields made for a number: (name, place)
         dates: list[tuple[str, Any, Any]] = []  # fields made for a date or a time: (name, place, the field)
+        page: tuple[Any, Any] | None = None  # the (largest) web page in the window, and the part of the screen it shows in
         _boxes: dict[int, tuple[Any, Any]] = {}
         _roles: dict[int, tuple[Any, Any]] = {}
 
@@ -939,7 +946,7 @@ def _pruning_reader():
         def _pruned_walk(self, window, budget, area):
             elements, stack, partial = [], [(window, area, False)], False
             self.unplaced = self.on_page = 0
-            self.numbers, self.dates = [], []
+            self.numbers, self.dates, self.page = [], [], None
             beyond = self._beyond(window, area)
             while stack:
                 node, area, web = stack.pop()
@@ -950,8 +957,11 @@ def _pruning_reader():
                 except Exception:
                     box, partial = None, True
                 self.unplaced += box is None
-                web = web or self._attribute(node, "AXRole") == "AXWebArea"
                 inside = clip(box, area) if box is not None else area
+                if not web and self._attribute(node, "AXRole") == "AXWebArea":
+                    web = True
+                    if self.page is None or inside[2] * inside[3] > self.page[1][2] * self.page[1][3]:
+                        self.page = (node, inside)
                 if web and (view := next((v for n, v in beyond if node == n), None)) is not None:
                     area = inside = view
                 children = self._attribute(node, "AXChildren") or []
@@ -1293,6 +1303,21 @@ def as_shown(window: Any) -> bool:
         return False
 
 
+def further_on(description: str) -> Spot | None:
+    """What is called so beyond the visible part of the page: it is brought into view."""
+    try:
+        found = PAGE.by_name(description)
+    except LookupError:
+        return None  # (it does not come into view)
+    except Exception as exc:
+        print(f"(the page could not be searched: {type(exc).__name__}: {exc})", file=sys.stderr)
+        return None
+    if found is None:
+        return None
+    c, _ = found
+    return Spot(c.box[0] + c.box[2] // 2, c.box[1] + c.box[3] // 2, c.name, {"AXLink": "link", "AXButton": "button"}.get(c.role, "textbox" if c.role.startswith("AXText") else "other"), tuple(c.box))
+
+
 def find_spot(description: str, wait: float | None = None, changed: bool = False) -> Spot:
     """Find a control by its words in the accessibility tree, waiting a little for pages that load.
     changed: a step before it clicked or typed here, so what is missing has probably gone (2026-12-22: "click Next"
@@ -1305,7 +1330,7 @@ def find_spot(description: str, wait: float | None = None, changed: bool = False
     if m := re.fullmatch(r"(?:click )?(?:at )?\(?(\d+)\s*,\s*(\d+)\)?", description):
         return _from_picture(int(m.group(1)), int(m.group(2)))
     end = time.monotonic() + (wait if wait is not None else 2.5 if MCP_MODE else 1.0)
-    home, tried, untold, read = D.target(), False, 0, False
+    home, tried, untold, read, far = D.target(), False, 0, False, False
     shown = MCP_MODE and wait is None and not changed and as_shown(home)
 
     def same_app() -> None:
@@ -1331,6 +1356,10 @@ def find_spot(description: str, wait: float | None = None, changed: bool = False
             tried = True
             if MAC.close_panel():
                 continue
+        if not far and (time.monotonic() > end - 0.3 or not changed and time.monotonic() - OPENED[0] > 4):  # (a page just opened, or left by a click, may still be the old one)
+            far = True
+            if (c := further_on(description)) is not None:
+                return c
         if (icon_called(description) is not None or re.search(r"\w \W*(?:icon|symbol|logo)\W*$", description, re.I)) and time.monotonic() > end - (2.0 if MCP_MODE else 0.6):
             raise LookupError(f"could not find one {description!r} by its name: an icon says what it is only to the eye")
         untold, read = 0 if page_is_told() and not tells_nothing(snap, getattr(home, "box", None)) else untold + 1, False
@@ -1362,6 +1391,8 @@ def find_spot(description: str, wait: float | None = None, changed: bool = False
         time.sleep(0.25)
     if (greyed := _best_match(description, elements, enabled=False)) is not None:
         raise LookupError(f"{greyed.name!r} is greyed out (disabled) right now")
+    if not far and (c := further_on(description)) is not None:
+        return c
     if changed and any(_norm(name) == _norm(description) for _, name, _ in known_look().values()):
         raise LookupError(f"{description!r} is no longer on screen: a step before may have done that already")
     spot = None if read else read_spot(description)
@@ -2122,6 +2153,35 @@ def _load_pen():
 
 
 PEN = _load_pen()
+
+
+def _load_chess():
+    """blackbird-board.py: moves on a chess board on the screen."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("blackbird_board", Path(__file__).resolve().with_name("blackbird-board.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.S = globals()
+    return module
+
+
+CHESS = _load_chess()
+
+
+def _load_page():
+    """blackbird-page.py: what a web page holds beyond its visible part."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("blackbird_page", Path(__file__).resolve().with_name("blackbird-page.py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # (its dataclass asks for it)
+    spec.loader.exec_module(module)
+    module.S = globals()
+    return module
+
+
+PAGE = _load_page()
 LAST: dict[str, Any] = {"pen": False, "reply": "", "at": 0.0}  # what the last request did: a drawing on the screen? an answer?
 
 
@@ -2286,6 +2346,9 @@ def _other_words(low: str) -> list[Step] | None:
         return [*(_parse(f"open {m.group(1)}") or []), _press(["cmd", "n"])]
     if re.fullmatch(r"(?:do a )?hard (?:refresh|reload)(?: (?:it|this|that|the page|this page))?", low) and (front_browser() or "").lower() in ("google chrome", "brave browser", "microsoft edge", "firefox"):
         return [_press(["cmd", "shift", "r"])]
+    if (m := re.fullmatch(r"scroll(?: down| up| back)? to \"([^\"]{2,60})\"|scroll(?: down| up| back)? (?:to|until you (?:see|get to|reach)|till) (?:the |my |its |their )?(.{3,60}?)"
+                          r"(?: (?:section|part|heading|area))?", low)) and front_browser() and not re.match(r"(?:very )?(?:top|bottom|end|start|beginning|next|previous|last|first|left|right|middle|page|\d)\b", m.group(1) or m.group(2)):
+        return [Step(f"scroll to {m.group(1) or m.group(2)!r}", lambda what=m.group(1) or m.group(2): PAGE.scroll_to(what), kind="scroll")]
     if m := re.fullmatch(r"(scroll (?:up|down)(?: (?:a (?:little |tiny )?(?:bit|little|lot)|more|further))?) (?:in|on|inside) (?:the |this |that |my )?(chat|conversation|page|website|list|document|window|finder)", low):
         if m.group(2) != "finder" or _front_app() == "finder":
             return _parse(m.group(1))
@@ -2647,6 +2710,8 @@ def _parse(cmd: str) -> list[Step] | None:
         return _parse(then_do)  # ("No, go back" is about what was done last: the page, when that was opened just now. Else Haiku knows what it was)
     if re.fullmatch(r"send(?: it| this| that| the message| message| the mail| the email)?(?: now)?", low):
         return [Step("send it", _send_it, kind="press", data="Send")]
+    if not MCP_MODE and (move := CHESS.said(low)) is not None:  # "knight to f6": without a board in front it goes to Claude
+        return [Step(f"play {low}", lambda: CHESS.play(move), kind="board")]
     if low in ("search", "search it", "search that", "search for it", "search for that") and TYPED["text"] and time.monotonic() - TYPED["at"] < 30 \
             and MAC.in_search_field():
         return [_press(["enter"])]  # what you have just had typed ("type GitHub" … "search it", 2026-12-23)
@@ -3312,6 +3377,8 @@ def split_clauses(text: str) -> list[str]:
     """A spoken or typed request, cut into the commands it is made of. A lone command word left by a change of mind
     ("type, and then search for ...") is dropped."""
     text = without_its_name(" ".join(text.split()))
+    if CHESS.said(text) is not None:
+        return [text]  # ("knight takes e5, check")
     pieces = _pieces(text)
     if len(pieces) > 1 and re.search(r"\b(?:type|dictate|write down|enter text)\b", text, re.I):  # what you dictate is one piece, up to a command
         joined: list[tuple[int, int, bool]] = []
@@ -3545,7 +3612,7 @@ def plan(request: str) -> list[Step] | None:
     return steps if steps and not rest else None
 
 
-INPUT_KINDS = {"keys", "type", "scroll", "click", "hover", "video", "window", "tab", "menu", "press", "stroke"}
+INPUT_KINDS = {"keys", "type", "scroll", "click", "hover", "video", "window", "tab", "menu", "press", "stroke", "board"}
 BROWSER_APPS = {"safari", "google chrome", "firefox", "arc", "brave browser", "microsoft edge",
                 "chromium", "opera", "vivaldi", "orion", "zen", "dia"}
 
@@ -4498,7 +4565,7 @@ def _inside(inner, outer) -> bool:
 
 
 def look_text(limit: int = 200) -> str:
-    text, ids = _look(with_its_words(settled_snapshot(), D.target()), limit)
+    text, ids = _look(with_its_words(settled_snapshot(), D.target()), limit, far=True)
     publish_look(ids)
     return text
 
@@ -4514,7 +4581,7 @@ def publish_look(ids: dict[int, Any]) -> None:
         LIVE_DIR.mkdir(exist_ok=True)
         tmp = LOOK_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps({"t": D.last_look_t, "pid": D.last_look_pid, "title": page_title(window.title) if window is not None else "", "ids": {
-            str(i): [e.role, e.name or "", list(e.box)] for i, e in ids.items()}}))
+            str(i): [e.role, e.name or "", list(e.box)] for i, e in ids.items()}, "keys": {str(i): key for i, key in getattr(ids, "which", {}).items()}, "beyond": getattr(ids, "beyond", [])}))
         tmp.replace(LOOK_FILE)
     except OSError:
         pass
@@ -4531,36 +4598,66 @@ def known_look() -> dict[int, tuple[str, str, tuple]]:
     return {n: (e.role, e.name or "", tuple(e.box)) for n, e in D.last_look.items()}
 
 
+def known_keys() -> dict[int, list]:
+    """Which control of its page each of them is: id -> (role, name, the how-manieth of these, how many there are, and True when it was not in view)."""
+    return known_page()[0]
+
+
+def known_page() -> tuple[dict[int, list], list[str]]:
+    """These, and the texts of the page that were not in view."""
+    try:
+        data = json.loads(LOOK_FILE.read_text())
+        if float(data.get("t", 0)) > D.last_look_t:
+            return {int(n): key for n, key in data.get("keys", {}).items()}, data.get("beyond", [])
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return dict(getattr(D.last_look, "which", {})), getattr(D.last_look, "beyond", [])
+
+
 def news(fields: bool = False, most: int = 40) -> str:
     """What the window shows now that Haiku has not seen, in look's own lines, so it need not look again.
     Its ids stay valid: they follow their controls, and the new ones go on from the highest. Nothing when so
     much is new that it is another page. fields: also what the text fields hold now."""
     known = known_look()
-    if not known or len(known) >= 150 or any(role == "word" for role, _, _ in known.values()):  # (a long page is cut off there: the rest would pass for new)
+    keys, beyond = known_page()
+    if not known or len(known) - sum(len(key) > 4 for key in keys.values()) >= 150 or any(role == "word" for role, _, _ in known.values()):  # (a long page is cut off there: the rest would pass for new)
         return ""
     snap = D.snapshot(timeout_s=0.4)
     if snap.note:  # not read to the end: what is missing would lose its id
         return ""
-    _, ids = _look(snap, 400)
+    _, ids = _look(snap, 400, far=True)
     left: dict[tuple[str, str], list[int]] = {}
     for n, (role, name, _) in known.items():
         left.setdefault((role, _norm(name)), []).append(n)
-    now, fresh = {}, []
-    for e in ids.values():
+    now, fresh = PAGE.Seen(), []
+    told, theirs = {tuple(key[:4]): n for n, key in keys.items() if n in known}, getattr(ids, "which", {})
+    sure = {i: n for i, key in theirs.items() if (n := told.get(tuple(key[:4]))) is not None}  # (two "Yes" on a page that has moved: each keeps its own)
+    for i, n in sure.items():
+        role, name, _ = known[n]
+        if n in left.get((role, _norm(name)), ()):
+            left[role, _norm(name)].remove(n)
+    for i, e in ids.items():
         same = left.get((e.role, _norm(e.name)))
-        if same:
+        if i in sure:
+            now[sure[i]] = e
+        elif same:
             n = min(same, key=lambda n: abs(known[n][2][0] - e.box[0]) + abs(known[n][2][1] - e.box[1]))
             same.remove(n)
             now[n] = e
+            sure[i] = n
         else:
             fresh.append(e)
+            sure[i] = max(known) + len(fresh)
+    now.which, now.beyond = {sure[i]: key for i, key in theirs.items()}, beyond or getattr(ids, "beyond", [])
     held = [_look_line(n, e) for n, e in now.items() if e.role in {"textbox", "combobox"}] if fields else []
     if len(fresh) > most:
         return ""
     first = max(known) + 1
     now.update(enumerate(fresh, first))
+    PAGE.keep(now, known, keys)
     publish_look(now)
-    return "\n".join(held + [_look_line(n, now[n]) for n in range(first, first + len(fresh))])
+    moved = set(beyond)  # (the page was only moved to them)
+    return "\n".join(held + [_look_line(n, now[n]) for n in range(first, first + len(fresh)) if now[n].role != "text" or _norm(now[n].name)[:80] not in moved])
 
 
 def _norm(text: str | None) -> str:
@@ -4572,15 +4669,37 @@ def _plain(text: str | None) -> str:
     return "".join(c for c in unicodedata.normalize("NFD", _norm(text)) if not unicodedata.combining(c))
 
 
+def _moved_by(elements, y: int) -> int:
+    """How far the page has moved up or down since the look, as most of what has a name of its own tells. What stands still at the height y (a bar that
+    stays at the top) says 0."""
+    def own(things) -> dict[tuple[str, str], tuple]:
+        places: dict[tuple[str, str], list] = {}
+        for role, name, box in things:
+            if name and role != "other":
+                places.setdefault((role, _norm(name)), []).append(box)
+        return {k: v[0] for k, v in places.items() if len(v) == 1}
+    was, now = own(known_look().values()), own((e.role, e.name or "", e.box) for e in elements if e.visible)
+    votes: dict[int, list[int]] = {}
+    for k in was.keys() & now.keys():
+        if was[k][0] == now[k][0] and was[k][3] == now[k][3]:  # (cut off at the edge of the view it says nothing)
+            votes.setdefault(now[k][1] - was[k][1], []).append(was[k][1] + was[k][3] // 2)
+    still = votes.pop(0, [])
+    if not votes or still and min(still) - 10 <= y <= max(still) + 10:
+        return 0
+    far = max(votes, key=lambda d: len(votes[d]))
+    return far if len(votes[far]) > 1 else 0
+
+
 def _spot_for_id(n: int) -> Spot:
     """#n from the newest look Haiku saw, from this process or the other. If the window has changed
     shape since, find the same control again (same role and name, nearest to where it was)."""
-    saved, seen_at, app = None, D.last_look_t, D.last_look_pid
+    saved, seen_at, app, key = None, D.last_look_t, D.last_look_pid, getattr(D.last_look, "which", {}).get(n)
     try:
         data = json.loads(LOOK_FILE.read_text())
         if float(data.get("t", 0)) > D.last_look_t and str(n) in data.get("ids", {}):
             role, name, box = data["ids"][str(n)]
             saved, seen_at, app = (role, name, tuple(box)), float(data["t"]), int(data.get("pid") or 0)
+            key = data.get("keys", {}).get(str(n))
     except (OSError, ValueError, TypeError):
         pass
     if saved is None and n in D.last_look:
@@ -4594,8 +4713,14 @@ def _spot_for_id(n: int) -> Spot:
     if app and window is not None and window.pid != app:
         raise LookupError(f"{window.app} is in front now, and #{n} ({role} {name[:40]!r}) is in another app: nothing was clicked. "
                           "Look again, or open that app first")
-    if window is not None and not LIVE.changed_since(window.pid, seen_at):
+    away = key is not None and len(key) > 4  # (it was not in view)
+    if window is not None and not away and not LIVE.changed_since(window.pid, seen_at):
         return Spot(cx, cy, name, role, tuple(box))  # nothing moved since that look
+    if key is not None:
+        if (c := PAGE.again(key)) is not None:
+            return Spot(c.box[0] + c.box[2] // 2, c.box[1] + c.box[3] // 2, name, role, tuple(c.box))
+        if away:
+            raise LookupError(f"#{n} ({role} {name[:40]!r}) is no longer on the page as it was; call look again")
     if role == "word":  # read from a picture: only a new one can tell where it is now
         if (spot := read_spot(name)) is not None:
             return spot
@@ -4611,7 +4736,10 @@ def _spot_for_id(n: int) -> Spot:
         time.sleep(0.1)
     if not same:
         raise LookupError(f"#{n} ({role} {name[:40]!r}) is no longer on screen; call look again")
-    best = min(same, key=lambda e: abs(e.center[0] - cx) + abs(e.center[1] - cy))
+    moved = _moved_by(D.snapshot().elements, cy) if name and (len(same) > 1 or sum((r, _norm(k)) == (role, _norm(name)) for r, k, _ in known_look().values()) > 1) else 0
+    best = min(same, key=lambda e: abs(e.center[0] - cx) + abs(e.center[1] - cy - moved))
+    if moved and abs(best.center[1] - cy - moved) > 40:  # (it has left the view, and another one of its name stands there now)
+        raise LookupError(f"#{n} ({role} {name[:40]!r}) is no longer in view: the page has moved; call look again")
     return Spot(*best.center, best.name, best.role, tuple(best.box))
 
 
@@ -4624,8 +4752,8 @@ def _look_line(n: int, e) -> str:
         line += " (empty)"
     if e.value and e.value != e.name:
         line += f' = "{" ".join(str(e.value).split())[:50]}"'
-    flags = [f for f, on in (("focused", e.focused), ("disabled", not e.enabled),
-                             ("checked", e.checked), ("selected", e.selected)) if on]
+    flags = [f for f, on in (("focused", e.focused), ("disabled", not e.enabled), ("checked", e.checked), ("selected", e.selected),
+                             ("not in view", not getattr(e, "visible", True))) if on]
     return line + (f" ({', '.join(flags)})" if flags else "")
 
 
@@ -4662,9 +4790,9 @@ def number_icons(image, factor: float, origin, scale: float) -> int:
     return done
 
 
-def _look(snap, limit: int = 200) -> tuple[str, dict[int, Any]]:
-    """The look listing of a snapshot, and its ids."""
-    ids: dict[int, Any] = {}
+def _look(snap, limit: int = 200, far: bool = False) -> tuple[str, dict[int, Any]]:
+    """The look listing of a snapshot, and its ids. far: with what the page has to fill in beyond its visible part."""
+    ids: dict[int, Any] = PAGE.Seen()
     lines = [f"{snap.app} — {snap.window}" if snap.window else snap.app or "no window"]
     if snap.note:
         lines.append(f"({snap.note})")
@@ -4684,6 +4812,11 @@ def _look(snap, limit: int = 200) -> tuple[str, dict[int, Any]]:
         if shown >= limit:
             lines.append("… more not shown")
             break
+    if far:
+        try:
+            PAGE.add(snap, lines, ids)
+        except Exception as exc:  # (what shows is told all the same)
+            print(f"(the rest of the page could not be read: {type(exc).__name__}: {exc})", file=sys.stderr)
     return "\n".join(lines), ids
 
 
@@ -5096,7 +5229,7 @@ class Eyes:
             snap = D.snapshot(window=window)
             untold = tells_nothing(snap, window.box)
             WINDOW.CHECK.asked(window.app, window.pid, not untold)
-            text, ids = _look(snap, 150)
+            text, ids = _look(snap, 150, far=True)
             self.cache = {"text": text, "ids": ids, "window": window.id, "pid": window.pid, "untold": untold,
                           "title": window.title, "at": at, "lines": text.count("\n"),
                           "ms": round((time.monotonic() - t0) * 1000)}
