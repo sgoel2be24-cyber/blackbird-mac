@@ -9567,6 +9567,7 @@ class Clauses:
 
 
 LISTEN_SOURCE = Path(__file__).resolve().with_name("blackbird-listen.swift")
+ECHO_SOURCE = Path(__file__).resolve().with_name("blackbird-echo.swift")  # part of it
 LISTEN_BIN = LISTEN_SOURCE.with_suffix("")
 WHISPER_DIR = Path(__file__).resolve().with_name("whisper")  # not in git: blackbird --install-whisper
 WHISPER_LIB = WHISPER_DIR / "libwhisper-all.a"
@@ -9776,7 +9777,7 @@ def listen_binary() -> Path | None:
     """blackbird-listen, built from its Swift source when missing or older than it (or than Whisper's
     library, which goes into it when it is there)."""
     try:
-        newest = max(p.stat().st_mtime for p in (LISTEN_SOURCE, WHISPER_LIB) if p.exists())
+        newest = max(p.stat().st_mtime for p in (LISTEN_SOURCE, ECHO_SOURCE, WHISPER_LIB) if p.exists())
         if LISTEN_BIN.exists() and LISTEN_BIN.stat().st_mtime >= newest:
             return LISTEN_BIN
         plist = LISTEN_SOURCE.with_suffix(".plist")
@@ -9786,7 +9787,7 @@ def listen_binary() -> Path | None:
         fresh = LISTEN_BIN.with_suffix(".new")  # one that is running keeps its file
         built = subprocess.run(
             ["swiftc", "-O", "-swift-version", "5", "-parse-as-library", "-o", str(fresh),
-             str(LISTEN_SOURCE), *whisper, "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker",
+             str(LISTEN_SOURCE), str(ECHO_SOURCE), *whisper, "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker",
              "__info_plist", "-Xlinker", str(plist)], capture_output=True, text=True, timeout=300)
         if built.returncode != 0 or not fresh.exists():
             _NOT_BUILT[0] = next((line.split("error: ", 1)[1][:200] for line in built.stderr.splitlines() if "error: " in line), "")
@@ -10365,6 +10366,48 @@ def believable(text: str, sure: float, apple: str, seconds: float, move: float =
     return sure > -0.6 if apple else sure > -0.45 and seconds >= 0.15
 
 
+def not_the_macs(heard: str, mac: str) -> str:
+    """What is left of what was heard without what the Mac itself played meanwhile (a video, a song, a call), as it was read from a copy of that sound.
+    The two readings are never quite the same ("delete all of them" and "delete all of this"). You may have begun while the video was still talking, or it
+    may have gone on after you: three words in a row that are also the Mac's are the Mac's, with a misread word between them, and the rest is yours."""
+    words, theirs = heard.split(), [w for w in _bare(mac.split()) if w]
+    mine = [(i, w) for i, w in enumerate(_bare(words)) if w]
+    if not mine or not theirs:
+        return heard
+    played = "".join(theirs)
+
+    def sounds_so(part: list[tuple[int, str]]) -> bool:
+        """The same sound, cut into other words: "open note s"."""
+        letters = "".join(w for _, w in part)
+        return len(letters) >= 5 and sum(b.size for b in difflib.SequenceMatcher(None, played, letters, autojunk=False).get_matching_blocks() if b.size > 3) >= 0.8 * len(letters)
+
+    found = [b for b in difflib.SequenceMatcher(None, theirs, [w for _, w in mine], autojunk=False).get_matching_blocks() if b.size]
+    blocks = [(b.b, b.b + b.size) for b in found]
+    at = {b.b + n: b.a + n for b in found for n in range(b.size)}  # which of the Mac's words each of them is
+    gaps = [y - x for x, y in zip([0] + [end for _, end in blocks], [start for start, _ in blocks] + [len(mine)])]
+    if sum(end - start for start, end in blocks) >= 0.75 * len(mine) and max(gaps) <= 1:
+        return ""
+    taken = {i for start, end in blocks if end - start >= 3 for i in range(start, end)}
+    if not taken:
+        return "" if sounds_so(mine) else heard
+    for start, end in blocks * 2:  # shorter ones right beside them
+        if {start - 2, start - 1, end, end + 1} & taken:
+            taken.update(range(start, end))
+    left: list[tuple[int, str]] = []
+    run: list[tuple[int, str]] = []
+    for i, word in [*enumerate(mine), (len(mine), (0, ""))]:
+        if i < len(mine) and i not in taken:
+            run.append(word)
+            continue
+        before, n = i - len(run) - 1, len(run)  # what the Mac said at that place: "my tongue yesterday", heard as "a Tom yesterday"
+        start = at[before] + 1 if before in at else max(0, at.get(i, 0) - n - 1)
+        there = theirs[start:at[i] if i in at else start + n + 1]
+        if n > 1 and not sounds_so(run) and difflib.SequenceMatcher(None, "".join(there), "".join(w for _, w in run), autojunk=False).ratio() < 0.6:
+            left += run
+        run = []
+    return " ".join(words[i] for i, _ in left)
+
+
 def plain_command(text: str, sure: float, seconds: float) -> bool:
     """A reading that is not sure, but is a whole command that does no harm ("open Notes" at -0.51, and Apple had no words yet: until 2027-01-01 it was
     dropped like a noise, one command in twenty, three of 28 with noise around)."""
@@ -10400,6 +10443,11 @@ class WhisperEars(AppleEars):
     BEFORE = 0.3  # sound before the voice was noticed
     DOUBT = 0.9   # so long after your voice Apple's words are waited for, when the reading is not sure and there are none
     by = "whisper"  # which of the two reads; blackbird-listen says so when it is ready
+
+    apart = False  # what the Mac plays is taken out of the microphone's sound (blackbird-echo.swift)
+    knows = False  # and it has learned how that sounds in this room
+    mixed = False  # the last reading may have had some of it in it
+    mac = ""       # what the Mac itself said meanwhile, if so
 
     def __init__(self, on_event, pause_for=None, expect=None, more=None) -> None:
         super().__init__(on_event, pause_for)
@@ -10449,6 +10497,9 @@ class WhisperEars(AppleEars):
         elif kind == "whisper":
             with self.lock:
                 self._answer(event)
+        elif kind == "sound":
+            self.apart, self.knows = bool(event.get("copy", self.apart)), bool(event.get("knows", self.knows))
+            self.on_event("sound", event)
         else:
             super().result(kind, event)
 
@@ -10495,6 +10546,7 @@ class WhisperEars(AppleEars):
         self.began, self.words, self.asked, self.asked_at = at, None, 0, time.monotonic()
         self.forced = self.hurry = self.stray = False
         self.doubt = None
+        self.mixed, self.mac = False, ""
         self.breaths, self.answered_at = [], time.monotonic()
         self.stray_at, self.text, self.last, self.active = 0.0, "", time.monotonic(), True
         self.on_event("start", 0.0)
@@ -10533,9 +10585,18 @@ class WhisperEars(AppleEars):
         self.answered_at = time.monotonic()
         voice = max(0.0, self.ended - self.spoke) if whole else seconds
         text, sure = tidy_reading(str(event.get("text") or ""), voice, self.text), self.certain(float(event.get("sure") or 0.0))
+        self.mixed, self.mac = "mac" in event, str(event.get("mac") or "")  # (only when it is not beyond doubt that it was you)
+        if self.mixed and text:
+            yours = float(event.get("yours", 1.0))
+            text = "" if yours < 0.5 or yours < 0.75 and sure < -0.4 else not_the_macs(text, self.mac)
+            if whole and not text:
+                self._over()
+                self.on_event("nothing", "the Mac's own sound")
+                return
+        apple = self._apples()
         gaps = [b["on"] - b["off"] for b in self.breaths if "on" in b]
-        text = moves_heard(text, voice - sum(gaps), self.text, 1 + len(gaps), " ".join(next((b["words"] or [] for b in reversed(self.breaths) if "on" in b), [])))
-        text = how_much(meant_write(text, self.text))
+        text = moves_heard(text, voice - sum(gaps), apple, 1 + len(gaps), " ".join(next((b["words"] or [] for b in reversed(self.breaths) if "on" in b), [])))
+        text = how_much(meant_write(text, apple))
         for breath in self.breaths:
             if breath["id"] == event["id"]:
                 breath["words"] = text.split()
@@ -10543,15 +10604,15 @@ class WhisperEars(AppleEars):
             if text:
                 self.on_event("reading", text)
             return
-        if self.stray and not set(_bare(text.split())) & set(_bare(self.text.split())):
+        if self.stray and not set(_bare(text.split())) & set(_bare(apple.split())):
             text = ""  # no voice, and the two do not agree: nothing was said
-        elif not believable(text, sure, self.text, voice, -2.5 if self.by == "cohere" else -1.2):  # (Cohere's writes nothing at all for a noise; an "Up." at -1.45 was lost)
-            if self.by == "cohere" and not self.text and believable(text, 0.0, "", voice) and not plain_command(text, sure, voice):
+        elif not believable(text, sure, apple, voice, -2.5 if self.by == "cohere" else -1.2):  # (Cohere's writes nothing at all for a noise; an "Up." at -1.45 was lost)
+            if self.by == "cohere" and not apple and believable(text, 0.0, "", voice) and not plain_command(text, sure, voice):
                 self.doubt = event  # Apple's words come up to half a second later: they decide (_tick)
                 return
-            text = self.text or (text if self.by == "cohere" and plain_command(text, sure, voice) else "")
+            text = apple or (text if self.by == "cohere" and plain_command(text, sure, voice) else "")
         self.read = text
-        text, self.compared = how_much(meant_write(likelier(text, self.text, sure), text)), self.text
+        text, self.compared = how_much(meant_write(likelier(text, apple, sure), text)), self.text
         self.words, self.sure = text, sure
         if not text:
             self._over()
@@ -10561,6 +10622,10 @@ class WhisperEars(AppleEars):
         self.on_event("reading", text)
         if self.pause >= 0.3 and not self.hurry:  # (what is done at once is not thought about ahead: Live._think_ahead)
             self.on_event("pausing", text)
+
+    def _apples(self) -> str:
+        """Apple's words, without those of a video that runs."""
+        return not_the_macs(self.text, self.mac) if self.mac else self.text
 
     def _update(self) -> None:
         """Apple has new words (or changed some)."""
@@ -10654,7 +10719,7 @@ class WhisperEars(AppleEars):
         if self.words is not None:
             if self.text != self.compared and self.pause >= 0.8:  # Apple's words came after Whisper's
                 self.compared = self.text
-                if (text := likelier(self.read, self.text, self.sure)) != self.words:
+                if (text := likelier(self.read, self._apples(), self.sure)) != self.words:
                     self.words, self.pause = text, self.pause_for(text)
             if silent > self.pause or self.hurry:
                 self._finish()
@@ -10663,7 +10728,7 @@ class WhisperEars(AppleEars):
                 if self.text != self.paused_text:
                     self.paused_text, self.pause = self.text, self.pause_for(self.text)
                 if self.hurry or now - max(self.last, self.ended_at) > self.pause:
-                    self.words = self.text
+                    self.words, self.mixed = self.text, self.mixed or not self.knows
                     self._finish()
             elif silent > self.LATE and not (self.on and self.loading and now - self.made < 6.0):
                 self._over()
@@ -11240,9 +11305,21 @@ class Voice:
                 self.printer.line("  🎙 Whisper could not be loaded; listening with Apple's recognition")
             elif "--cohere" in self.ears.extra and self.ears.by != "cohere":
                 self.printer.only_log("  🎙 Cohere's model stopped or could not start; Whisper reads instead")
+        elif kind == "sound":  # how well the Mac's own sound is kept out
+            if "less" in value:
+                said = f"{value['less']:g} dB taken out, heard {value.get('delay_ms', 0):g} ms after it is played{'' if value.get('sure') else ', still learning the room'}"
+            elif "moved_ms" in value:
+                said = f"found it {value['moved_ms']:g} ms after it is played"
+            elif "copy" in value:
+                said = "kept out" if value["copy"] else f"cannot be kept out: {value.get('why')}"
+            else:
+                return
+            self.printer.only_log(f"  🔇 the Mac's own sound: {said}")
         elif kind == "resumed":  # you went on after a pause: a head start on half a sentence is no use
             self.live.went_on("")
         elif kind == "nothing":  # a cough, a door: whatever waits for the rest of a sentence still waits
+            if value:
+                self.printer.only_log(f"  ({value}: left)")
             AHEAD.forget()
             self.printer.clear()
             self.current = self.last_heard = ""
@@ -11361,6 +11438,9 @@ class Voice:
         coming (2026-12-24: four minutes of a video went to Haiku line by line). count: it is handed on now, not just thought ahead."""
         if self.live.standing is not None or self.live.expects_answer():
             return ""
+        ears = getattr(self, "ears", None)
+        if isinstance(ears, WhisperEars) and ears.apart and not ears.mixed:
+            return ""  # the video is not in what was heard, so there is nothing to guess
         now = time.monotonic()
         if WAKE.match(clause.strip()) or WAKE.match(whole.strip()) or re.search(r",\s*black ?bird\W*$", whole, re.I):
             self.told_at = now if count else self.told_at
@@ -11407,6 +11487,8 @@ class Voice:
             return False  # "Then stop" … "the music", "Stop" … "signs are red": at the end of what you say it counts (Clauses.final)
         if (fixed_request(text) == "stop" or (fixed_request(last) == "stop" and re.match(
                 r"(?:stop|cancel|abort|halt)\b", last, re.I))) and (self.live.busy() or self.speaking):
+            if talking and self.ears.apart and not self.ears.knows and sound_playing():
+                return False  # a video says "stop": the reading tells in a moment whether it was you
             self.printer.line(f"  ⏹ heard {last!r} mid-sentence")
             self.live.stop()
             return True

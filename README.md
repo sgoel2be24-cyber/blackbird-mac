@@ -70,6 +70,7 @@ OpenAI's Skydive (December 2026), and runs on Apple silicon Macs.
 | `bin/blackbird` | Launcher (link it into your `PATH`) |
 | `blackbird-watch.swift` | Screen watcher: Accessibility events plus the ScreenCaptureKit stream |
 | `blackbird-listen.swift` (+ `.plist`) | The microphone: the voice detector, Whisper and Apple's speech recognition |
+| `blackbird-echo.swift` | Takes what the Mac itself plays out of what the microphone hears, so that a video cannot tell blackbird what to do (part of `blackbird-listen`) |
 | `blackbird-hear.cpp` | Cohere's speech model, in a program of its own that `blackbird-listen` starts |
 | `blackbird-read.swift` | Reads the words in a picture, for apps that hide their buttons (Blender) |
 | `whisper/` | Whisper's library and models, made by `blackbird --install-whisper`; not in git |
@@ -230,7 +231,8 @@ Things worth knowing when you talk:
   screen. It asks first if its guess would send, delete, buy or close something.
 - **Names:** put the ones it should know in `words.txt`, one per line. Names on the screen are known
   by themselves.
-- **A video playing out loud** can still get mixed in with what you say. Pausing it, or headphones, helps most.
+- **A video playing out loud on this Mac** is taken out of what the microphone hears, and only you are listened to. macOS gives blackbird a copy of the sound for that (the permission for screen and system audio); nothing of it is kept. In the
+  first seconds it still learns how the video sounds in your room: if you say just what the video is saying at that moment, say it again. A television or a phone in the room is not covered.
 - **Further down a page:** "scroll to the reviews", or click a link or button by its name although it is not in view.
 - **Chess:** with a board from lichess or chess.com in front, say the move: "knight to f6", "queen takes the knight", "e2 to e4".
 - **Follow up:** "scroll down" … "a little more" … "again".
@@ -245,7 +247,7 @@ Things worth knowing when you talk:
 
 ```bash
 PY=~/.local/share/uv/tools/localdive/bin/python
-for t in watcher screen_rule talkkey speed minds mac in_the_way blender hands moves ears window bar steps pen dictation everyday context leak quiet phrases sooner repair box dates board page ahead; do $PY tests/test_$t.py & done; wait
+for t in watcher screen_rule talkkey speed minds mac in_the_way blender hands moves ears window bar steps pen dictation everyday context leak quiet phrases sooner repair box dates board page ahead echo; do $PY tests/test_$t.py & done; wait
 ```
 
 `test_hands.py` opens a small Blender window of its own for about 10 seconds and builds in it with simulated keys;

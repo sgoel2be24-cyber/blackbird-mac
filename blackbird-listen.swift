@@ -33,10 +33,13 @@
 // screen: "names":"Inbox\nAndrew". Whisper is loaded only if Cohere cannot start or stops ("ready" says which reads).
 // --pick '{"mics":[…],"chosen":"…","deaf":[]}' : which of these microphones it would take, then exit (for the tests)
 // --microphone "Name" : this one instead of the one chosen in macOS   --reopen 2 : opens it anew after two seconds (for tests)
+// --mac played.wav (with --file and --stay): what the Mac plays meanwhile, from the same moment on   --raw : the microphone as it is, without
+//                                                       taking out what the Mac plays (blackbird-echo.swift)
+// --measure 20 : for so many seconds, how much of what the Mac plays is left in the microphone's sound; numbers only, nothing is kept
 // --which : which of this Mac's microphones it would take, then exit; nothing is recorded
 // --stay (with --file): goes on with silence after the file, like a microphone nobody talks into
 //
-// Build: swiftc -O -swift-version 5 -parse-as-library -o blackbird-listen blackbird-listen.swift \
+// Build: swiftc -O -swift-version 5 -parse-as-library -o blackbird-listen blackbird-listen.swift blackbird-echo.swift \
 //          -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker blackbird-listen.plist
 //        and for Whisper: -D WHISPER -import-objc-header whisper/include/whisper.h
 //          whisper/libwhisper-all.a -framework Accelerate -framework Metal -framework MetalKit -lc++
@@ -130,7 +133,7 @@ final class Microphone {
     let queue = DispatchQueue(label: "microphone")
     var engine = AVAudioEngine()
     var format: AVAudioFormat?
-    var take: (AVAudioPCMBuffer) -> Void = { _ in }
+    var take: (AVAudioPCMBuffer, Double) -> Void = { _, _ in }  // with the time of its first sample
     var using: Mic?
     var deaf: Set<String> = []        // sent nothing but silence
     var quiet = 0.0, heard = false    // so many seconds of silence since it was opened, and whether there was ever anything else
@@ -158,10 +161,11 @@ final class Microphone {
         let converter = steady == natural ? nil : try Converter(from: natural, to: steady)
         format = steady
         (self.engine, using, quiet, heard, could) = (engine, mic, 0, false, instead == nil && !mic.muted ? mic.uid : "")
-        engine.inputNode.installTap(onBus: 0, bufferSize: 2048, format: natural) { [weak self] buffer, _ in
+        engine.inputNode.installTap(onBus: 0, bufferSize: 2048, format: natural) { [weak self] buffer, when in
             guard let self else { return }
+            let at = when.isHostTimeValid ? AVAudioTime.seconds(forHostTime: when.hostTime) : hostNow() - Double(buffer.frameLength) / natural.sampleRate
             if !self.heard || self.complained { self.listen(buffer, mic) }
-            if converter == nil { self.take(buffer) } else if let even = converter?.convert(buffer) { self.take(even) }
+            if converter == nil { self.take(buffer, at) } else if let even = converter?.convert(buffer) { self.take(even, at) }
         }
         if let watching { NotificationCenter.default.removeObserver(watching) }
         watching = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in self?.changed() }
@@ -369,6 +373,7 @@ final class Whisper {
     var talking = false
     var loud = 0, quiet = 0     // windows in a row with, without a voice
     static let window = 512     // 32 ms
+    var echo: Echo?             // what the Mac plays is taken out there
 
     init(folder: String, from input: AVAudioFormat) throws {
         self.folder = folder
@@ -431,7 +436,9 @@ final class Whisper {
             lock.unlock()
             listened += Whisper.window
             guard whisper_vad_detect_speech_no_reset(detector, piece, Int32(piece.count)) else { continue }
-            let voice = whisper_vad_probs(detector)[0]
+            var voice = whisper_vad_probs(detector)[0]
+            let you = echo?.yours(listened - Whisper.window, listened) ?? 1
+            if you < (talking ? 0.3 : 0.55) { voice = 0 }  // a voice, but the video's
             loud = voice >= 0.5 ? loud + 1 : 0
             quiet = voice < 0.35 ? quiet + 1 : 0
             let now = Double(end) / Double(Whisper.rate)
@@ -485,6 +492,14 @@ final class Whisper {
             if let (text, sure) = heard {
                 result["text"] = text
                 result["sure"] = sure
+                // what the Mac said meanwhile, so that blackbird can tell it from what you say
+                if !text.isEmpty, let echo = self.echo, !echo.beyondDoubt(first, last) {
+                    let sound = echo.sound(first - Whisper.rate / 2, last)
+                    if !sound.isEmpty {
+                        result["yours"] = Double(echo.yours(first, last))
+                        result["mac"] = self.cohere?.read(sound, "")?.0 ?? ""  // (Whisper would take too long for both)
+                    }
+                }
             } else {
                 result["text"] = ""
                 result["failed"] = self.context == nil && self.cohere == nil
@@ -574,6 +589,35 @@ struct Listen {
         exit(0)
     }
 
+    /// Numbers for each second: how loud the Mac plays, what the microphone hears, what is left of it.
+    static func measure(_ time: Double) async throws {
+        let microphone = Microphone(), played = Played(), guarding = NSLock()
+        var heard = 0.0, hears = 0, left = 0.0, n = 0, all = 0, late = 0.0
+        try microphone.queue.sync { try microphone.open(start: false) }
+        let echo = try Echo(played, from: microphone.format!) { buffer in
+            guard let data = buffer.floatChannelData?[0] else { return }
+            guarding.lock(); for i in 0..<Int(buffer.frameLength) { left += Double(data[i] * data[i]) }; n += Int(buffer.frameLength); all += Int(buffer.frameLength); guarding.unlock()
+        }
+        microphone.take = { buffer, at in
+            guard let data = buffer.floatChannelData?[0] else { return }
+            guarding.lock(); hears += Int(buffer.frameLength); for i in 0..<Int(buffer.frameLength) { heard += Double(data[i] * data[i]) }; late = max(late, hostNow() - at); guarding.unlock()
+            echo.add(buffer, at: at)
+        }
+        played.start()
+        try microphone.queue.sync { try microphone.engine.start() }
+        for second in 1...max(1, Int(time)) {
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            var copy = [Float](repeating: 0, count: 16000)
+            played.read(Int((hostNow() - 1.1) * Played.rate), 16000, &copy)
+            func decibels(_ sum: Double, _ count: Int) -> Double { (100 * log10(sum / Double(max(1, count)) + 1e-10)).rounded() / 10 }
+            let (h, hc, l, count, whole, longest) = guarding.withLock { defer { (heard, hears, left, n, late) = (0, 0, 0, 0, 0) }; return (heard, hears, left, n, all, late) }
+            let state = echo.state
+            emit(["second": second, "mac": decibels(copy.reduce(0) { $0 + Double($1 * $1) }, 16000), "microphone": decibels(h, hc), "left": decibels(l, count), "you": Double(echo.yours(whole - count, whole)),
+                  "delay_ms": (state.delay * 1000).rounded(), "drift": (state.drift * 10).rounded() / 10, "works": state.works, "piece_ms": (longest * 1000).rounded()])
+        }
+        microphone.close(); played.close()
+    }
+
     static func run() async throws {
         if flag("--which") {
             guard let (mic, instead) = Mic.pick(Mic.all(), chosen: Mic.chosen(), deaf: []) else { throw Failure(description: "no microphone") }
@@ -586,6 +630,7 @@ struct Listen {
             emit(["using": taken?.mic.name ?? "", "instead": taken?.instead?.name ?? ""])
             return
         }
+        if let time = argument("--measure").flatMap(Double.init) { try await measure(time); return }
         let wanted = Locale(identifier: argument("--locale") ?? Locale.current.identifier)
         // --model speech: Apple's newer SpeechTranscriber with fastResults (words sooner);
         // the default is DictationTranscriber.
@@ -649,11 +694,11 @@ struct Listen {
         if let path = argument("--file") {
             let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
             let converter = try Converter(from: file.processingFormat, to: format)
-            #if WHISPER
-            let whisper = try argument("--whisper").map { try Whisper(folder: $0, from: file.processingFormat) }
-            #endif
             if flag("--stay") {  // stand in for a microphone: the file, then silence
                 let step = AVAudioFrameCount(file.processingFormat.sampleRate / 20)  // (a microphone's pieces come every 43 ms)
+                #if WHISPER
+                let whisper = try argument("--whisper").map { try Whisper(folder: $0, from: Echo.format) }
+                #endif
                 let over = Task {
                     await waitForEndOfInput { line in
                         #if WHISPER
@@ -663,8 +708,29 @@ struct Listen {
                     _exit(0)
                 }
                 emit(["type": "ready"])
-                let begun = Date(), meter = Meter(sampleRate: file.processingFormat.sampleRate)
-                var played = 0.0
+                let meter = Meter(sampleRate: Played.rate), played = Played()
+                let last = try Converter(from: Echo.format, to: format)
+                let echo = try Echo(played, from: file.processingFormat) { buffer in
+                    meter.add(buffer)
+                    #if WHISPER
+                    whisper?.add(buffer)
+                    #endif
+                    if let converted = last.convert(buffer) { feed.yield(AnalyzerInput(buffer: converted)) }
+                }
+                echo.lookAtDevice = false
+                #if WHISPER
+                whisper?.echo = echo
+                #endif
+                var sound: [Float] = []
+                if let path = argument("--mac"), !flag("--raw") {
+                    let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
+                    if let all = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)) {
+                        try file.read(into: all)
+                        if let same = try Converter(from: file.processingFormat, to: Echo.format).convert(all), let data = same.floatChannelData?[0] { sound = Array(UnsafeBufferPointer(start: data, count: Int(same.frameLength))) }
+                    }
+                }
+                let began = hostNow()
+                var gone = 0.0, copied = 0
                 while !over.isCancelled {
                     guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: step) else { break }
                     if file.framePosition < file.length { try file.read(into: buffer) }
@@ -672,14 +738,15 @@ struct Listen {
                         for i in Int(buffer.frameLength)..<Int(step) { data[i] = 0 }
                         buffer.frameLength = step
                     }
-                    meter.add(buffer)
-                    #if WHISPER
-                    whisper?.add(buffer)
-                    #endif
-                    if let converted = converter.convert(buffer) { feed.yield(AnalyzerInput(buffer: converted)) }
-                    played += 0.05
-                    let ahead = played - Date().timeIntervalSince(begun)
+                    echo.add(buffer, at: began + gone)
+                    gone += 0.05
+                    let ahead = began + gone - hostNow()
                     if ahead > 0 { try await Task.sleep(nanoseconds: UInt64(ahead * 1_000_000_000)) }
+                    while copied < sound.count, Double(copied + 320) / Played.rate < hostNow() - began - 0.04 {  // (the copy comes 40 ms late, in pieces of 20)
+                        let piece = Array(sound[copied..<min(sound.count, copied + 320)])
+                        piece.withUnsafeBufferPointer { played.add($0, at: began + Double(copied) / Played.rate) }
+                        copied += 320
+                    }
                 }
                 return
             }
@@ -705,13 +772,12 @@ struct Listen {
 
         let microphone = Microphone()
         try microphone.queue.sync { try microphone.open(start: false) }
-        let natural = microphone.format!
-        let converter = try Converter(from: natural, to: format)
-        let meter = Meter(sampleRate: natural.sampleRate)
+        let converter = try Converter(from: Echo.format, to: format)
+        let meter = Meter(sampleRate: Played.rate), played = Played()
         #if WHISPER
-        let whisper = try argument("--whisper").map { try Whisper(folder: $0, from: natural) }
+        let whisper = try argument("--whisper").map { try Whisper(folder: $0, from: Echo.format) }
         #endif
-        microphone.take = { buffer in
+        let echo = try Echo(played, from: microphone.format!) { buffer in
             meter.add(buffer)
             #if WHISPER
             whisper?.add(buffer)
@@ -720,6 +786,11 @@ struct Listen {
                 feed.yield(AnalyzerInput(buffer: converted))
             }
         }
+        #if WHISPER
+        whisper?.echo = echo
+        #endif
+        microphone.take = { buffer, time in echo.add(buffer, at: time) }
+        if !flag("--raw") { played.start() }
         try microphone.queue.sync { try microphone.engine.start() }
         microphone.follow()
         if let after = argument("--reopen").flatMap(Double.init) { microphone.queue.asyncAfter(deadline: .now() + after) { microphone.reopen() } }
@@ -730,6 +801,7 @@ struct Listen {
             #endif
         }
         microphone.close()
+        played.close()
         #if WHISPER
         if whisper != nil { _exit(0) }  // Metal complains when it is taken down in order (whisper.cpp 1.9.6)
         #endif
